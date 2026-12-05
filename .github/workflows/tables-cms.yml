@@ -59,6 +59,20 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
         run: cargo test --locked --workspace
+      - name: Serve the preview of a demo project
+        run: |
+          cargo build --locked -p tables-cli
+          site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          target/debug/tables new "$site/demo.json.cms" --name "CI demo"
+          target/debug/tables preview "$site/demo.json.cms" --port 4700 &
+          for attempt in $(seq 1 30); do
+            curl -fs http://127.0.0.1:4700/ > /dev/null && break
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:4700/ | grep -q "<title>CI demo</title>"
+          curl -fs http://127.0.0.1:4700/assets/site.css > /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4700/missing/)" = 404
 
   build:
     name: Build (${{ matrix.name }})

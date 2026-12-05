@@ -1,0 +1,493 @@
+//! What each section kind is made of.
+//!
+//! The editor draws its forms from these descriptions, so a section kind is
+//! defined in two places only: its renderer in [`crate::sections`] and its
+//! schema here. A test keeps the two lists in step.
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+/// How a field is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldType {
+    /// One line of text.
+    Text,
+    /// Text that may hold HTML: paragraphs, emphasis, links.
+    RichText,
+    /// Raw HTML, written out as it is.
+    Code,
+    /// A link target.
+    Url,
+    /// The address of an image or video, usually an upload.
+    Media,
+    /// A CSS colour.
+    Color,
+    Number,
+    Bool,
+    /// One of `options`.
+    Select,
+    /// A list of items, each made of `item` fields.
+    List,
+}
+
+/// One field of a section, or of an item in a list field.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Field {
+    pub key: &'static str,
+    pub label: &'static str,
+    #[serde(rename = "type")]
+    pub field_type: FieldType,
+    /// For a select: value and label of each choice.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<(&'static str, &'static str)>,
+    /// For a list: the fields of one item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub item: Vec<Field>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub hint: &'static str,
+}
+
+fn field(key: &'static str, label: &'static str, field_type: FieldType) -> Field {
+    Field {
+        key,
+        label,
+        field_type,
+        options: Vec::new(),
+        item: Vec::new(),
+        hint: "",
+    }
+}
+
+impl Field {
+    fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+}
+
+fn text(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::Text)
+}
+
+fn rich(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::RichText)
+}
+
+fn media(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::Media)
+}
+
+fn number(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::Number)
+}
+
+fn flag(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::Bool)
+}
+
+fn color(key: &'static str, label: &'static str) -> Field {
+    field(key, label, FieldType::Color)
+}
+
+fn select(
+    key: &'static str,
+    label: &'static str,
+    options: &[(&'static str, &'static str)],
+) -> Field {
+    Field {
+        options: options.to_vec(),
+        ..field(key, label, FieldType::Select)
+    }
+}
+
+fn list(key: &'static str, label: &'static str, item: Vec<Field>) -> Field {
+    Field {
+        item,
+        ..field(key, label, FieldType::List)
+    }
+}
+
+fn buttons(key: &'static str, label: &'static str) -> Field {
+    list(
+        key,
+        label,
+        vec![
+            text("title", "Label"),
+            field("link", "Link", FieldType::Url),
+            flag("showAsButton", "Show as a button"),
+            flag("openAsPopup", "Open in a new tab"),
+            text("icon", "Icon").hint("A character or emoji shown before the label."),
+        ],
+    )
+}
+
+fn dark() -> Field {
+    flag("darkTheme", "Dark theme")
+}
+
+/// A section kind as the editor sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KindSchema {
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub fields: Vec<Field>,
+    /// The content a newly added section starts with, so it is visible in
+    /// the preview straight away.
+    pub starter: Map<String, Value>,
+}
+
+fn kind(
+    kind: &'static str,
+    label: &'static str,
+    description: &'static str,
+    fields: Vec<Field>,
+    starter: Value,
+) -> KindSchema {
+    let starter = starter.as_object().cloned().unwrap_or_default();
+    KindSchema {
+        kind,
+        label,
+        description,
+        fields,
+        starter,
+    }
+}
+
+/// The schema of every section kind, in the order the editor offers them.
+pub fn schemas() -> Vec<KindSchema> {
+    vec![
+        kind(
+            "TitleSlide",
+            "Title",
+            "A large heading with text, buttons and a background image or video.",
+            vec![
+                rich("heading", "Heading"),
+                rich("text", "Text"),
+                buttons("buttons", "Buttons"),
+                select(
+                    "alignment",
+                    "Alignment",
+                    &[("left", "Left"), ("center", "Centre"), ("right", "Right")],
+                ),
+                select(
+                    "headingSize",
+                    "Heading size",
+                    &[("normal", "Normal"), ("big", "Big")],
+                ),
+                media("backgroundImage", "Image"),
+                media("mobileBackgroundImage", "Image on phones"),
+                flag("scaleImageToWholeBackground", "Image fills the background"),
+                media("backgroundVideo", "Background video"),
+                number("videoOpacity", "Video opacity (0 to 100)"),
+                color("backgroundColor", "Background colour"),
+                media("backgroundTexture", "Background texture"),
+                number("minimalHeight", "Minimum height (% of the screen)"),
+                dark(),
+            ],
+            json!({"heading": "New heading", "text": "<p>A sentence that says what this page is about.</p>"}),
+        ),
+        kind(
+            "RichText",
+            "Text",
+            "A heading and running text.",
+            vec![rich("heading", "Heading"), rich("text", "Text"), dark()],
+            json!({"heading": "New section", "text": "<p>Write here.</p>"}),
+        ),
+        kind(
+            "Image",
+            "Image",
+            "One image with an optional caption.",
+            vec![
+                media("src", "Image"),
+                text("alt", "Alternative text")
+                    .hint("What the image shows, for screen readers and search engines."),
+                rich("caption", "Caption"),
+            ],
+            json!({}),
+        ),
+        kind(
+            "Slide",
+            "Two halves",
+            "Two columns side by side, each with text or a background image.",
+            vec![
+                rich("leftHeading", "Left heading"),
+                rich("leftText", "Left text"),
+                buttons("leftButtons", "Left buttons"),
+                color("leftBackgroundColor", "Left background colour"),
+                media("leftBackgroundImage", "Left background image"),
+                flag("fitLeftBackground", "Show the whole left image"),
+                flag("leftDarkTheme", "Left dark theme"),
+                number("minimalLeftHeight", "Left minimum height (% of the screen)"),
+                flag("hideLeftOnMobile", "Hide the left half on phones"),
+                rich("rightHeading", "Right heading"),
+                rich("rightText", "Right text"),
+                buttons("rightButtons", "Right buttons"),
+                color("rightBackgroundColor", "Right background colour"),
+                media("rightBackgroundImage", "Right background image"),
+                flag("fitRightBackground", "Show the whole right image"),
+                flag("rightDarkTheme", "Right dark theme"),
+                number(
+                    "minimalRightHeight",
+                    "Right minimum height (% of the screen)",
+                ),
+                flag("hideRightOnMobile", "Hide the right half on phones"),
+                flag("largerSlide", "Taller"),
+                flag("switchOrderOnMobile", "Right half first on phones"),
+            ],
+            json!({"leftHeading": "Left heading", "leftText": "<p>Text on the left.</p>",
+                   "rightHeading": "Right heading", "rightText": "<p>Text on the right.</p>"}),
+        ),
+        kind(
+            "Boxes",
+            "Boxes",
+            "A row of boxes, each with a heading, an icon and text.",
+            vec![
+                list(
+                    "boxes",
+                    "Boxes",
+                    vec![
+                        rich("heading", "Heading"),
+                        rich("subheading", "Subheading"),
+                        media("icon", "Icon"),
+                        rich("text", "Text"),
+                        rich("lowerCornerText", "Corner note"),
+                        number("horizontalAdjustment", "Shift right (px)"),
+                        number("verticalAdjustment", "Shift down (px)"),
+                    ],
+                ),
+                media("backgroundImage", "Background image"),
+                dark(),
+            ],
+            json!({"boxes": [{"heading": "First", "text": "Text"}, {"heading": "Second", "text": "Text"},
+                             {"heading": "Third", "text": "Text"}]}),
+        ),
+        kind(
+            "Infobar",
+            "Info bar",
+            "A slim bar with a logo or icon, a line of text and buttons.",
+            vec![
+                media("logo", "Logo"),
+                text("alternativeIcon", "Icon class")
+                    .hint("Used when there is no logo, for an icon font the site loads."),
+                rich("text", "Text"),
+                buttons("buttons", "Buttons"),
+                dark(),
+            ],
+            json!({"text": "A short announcement."}),
+        ),
+        kind(
+            "Ranking",
+            "Numbers",
+            "A row of large numbers with captions.",
+            vec![
+                list(
+                    "ranks",
+                    "Numbers",
+                    vec![rich("heading", "Number"), rich("subheading", "Caption")],
+                ),
+                media("backgroundImage", "Background image"),
+                dark(),
+            ],
+            json!({"ranks": [{"heading": "10", "subheading": "years"}, {"heading": "250", "subheading": "projects"}]}),
+        ),
+        kind(
+            "Reviews",
+            "Reviews",
+            "Quotes from customers, shown one at a time.",
+            vec![
+                list(
+                    "reviews",
+                    "Reviews",
+                    vec![
+                        rich("text", "Quote"),
+                        text("author", "Author"),
+                        number("stars", "Stars (1 to 5)"),
+                    ],
+                ),
+                dark(),
+            ],
+            json!({"reviews": [{"text": "A kind word from a customer.", "author": "Name", "stars": 5}]}),
+        ),
+        kind(
+            "Slideshow",
+            "Slideshow",
+            "Large images with a heading and text, shown one at a time.",
+            vec![
+                list(
+                    "slides",
+                    "Slides",
+                    vec![
+                        media("backgroundImage", "Image"),
+                        rich("heading", "Heading"),
+                        rich("text", "Text"),
+                    ],
+                ),
+                number("minHeight", "Minimum height (% of the screen)"),
+                number("maxHeight", "Maximum height (% of the screen)"),
+            ],
+            json!({"slides": [{"heading": "First slide"}]}),
+        ),
+        kind(
+            "References",
+            "Logo strip",
+            "A moving strip of logos: clients, partners, press.",
+            vec![
+                list(
+                    "images",
+                    "Logos",
+                    vec![
+                        media("imageUrl", "Logo"),
+                        text("altText", "Alternative text").hint("The name the logo stands for."),
+                        number("width", "Width (px)"),
+                        number("height", "Height (px)"),
+                    ],
+                ),
+                dark(),
+            ],
+            json!({"images": []}),
+        ),
+        kind(
+            "Video",
+            "Video",
+            "A YouTube video or a video file.",
+            vec![
+                field("youtubeUrl", "YouTube link", FieldType::Url),
+                media("localVideo", "Video file"),
+                text("videoTitle", "Title").hint("Read out by screen readers."),
+                select(
+                    "specialTheme",
+                    "Layout",
+                    &[
+                        ("", "Standard"),
+                        ("fullwidth", "Full width"),
+                        ("embedded", "Embedded, with a margin"),
+                        ("iphone", "Portrait, phone-shaped"),
+                        ("autoplay", "Plays by itself, muted"),
+                        ("fullwidth autoplay", "Full width, plays by itself"),
+                    ],
+                ),
+                number("videoOpacity", "Opacity (0 to 100)"),
+            ],
+            json!({}),
+        ),
+        kind(
+            "Flies",
+            "Floating images",
+            "Decorative images that float over the section below.",
+            vec![
+                list(
+                    "flies",
+                    "Images",
+                    vec![
+                        media("backgroundImage", "Image"),
+                        number("marginFromTop", "From the top (%)"),
+                        number("marginFromEdge", "From the side (%)"),
+                        flag("stickToRightSide", "Measure from the right"),
+                        number("rotation", "Rotation (degrees)"),
+                        number("scalingFactor", "Scale (1 is full size)"),
+                        number("transparency", "Opacity (0 to 100)"),
+                        flag("showOnMobile", "Show on phones"),
+                    ],
+                ),
+                flag("hideOverflow", "Cut off at the section edge"),
+                select(
+                    "blendMode",
+                    "Blend mode",
+                    &[
+                        ("", "Normal"),
+                        ("multiply", "Multiply"),
+                        ("screen", "Screen"),
+                        ("overlay", "Overlay"),
+                        ("darken", "Darken"),
+                        ("lighten", "Lighten"),
+                    ],
+                ),
+            ],
+            json!({"flies": []}),
+        ),
+        kind(
+            "Html",
+            "HTML",
+            "Your own HTML, written out as it is.",
+            vec![field("html", "HTML", FieldType::Code)],
+            json!({"html": "<section class=\"rich-text\"><div class=\"prose\"><p>Custom HTML.</p></div></section>"}),
+        ),
+    ]
+}
+
+/// The schema of one kind.
+pub fn schema_of(kind: &str) -> Option<KindSchema> {
+    schemas().into_iter().find(|schema| schema.kind == kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sections::KINDS;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_rendered_kind_has_a_schema_and_the_other_way_round() {
+        let rendered: BTreeSet<&str> = KINDS.iter().copied().collect();
+        let described: BTreeSet<&str> = schemas().iter().map(|s| s.kind).collect();
+        assert_eq!(rendered, described);
+        assert_eq!(
+            schemas().len(),
+            described.len(),
+            "no kind is described twice"
+        );
+    }
+
+    #[test]
+    fn fields_are_well_formed() {
+        fn check(fields: &[Field], path: &str) {
+            let mut keys = BTreeSet::new();
+            for field in fields {
+                assert!(
+                    keys.insert(field.key),
+                    "{path}: {} appears twice",
+                    field.key
+                );
+                assert!(!field.label.is_empty(), "{path}.{}", field.key);
+                assert_eq!(
+                    field.field_type == FieldType::Select,
+                    !field.options.is_empty(),
+                    "{path}.{}",
+                    field.key
+                );
+                assert_eq!(
+                    field.field_type == FieldType::List,
+                    !field.item.is_empty(),
+                    "{path}.{}",
+                    field.key
+                );
+                check(&field.item, &format!("{path}.{}", field.key));
+            }
+        }
+        for schema in schemas() {
+            assert!(!schema.fields.is_empty(), "{}", schema.kind);
+            check(&schema.fields, schema.kind);
+            for key in schema.starter.keys() {
+                assert!(
+                    schema.fields.iter().any(|f| f.key == key),
+                    "{}: starter key {key}",
+                    schema.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn schemas_serialise_for_the_editor() {
+        let value = serde_json::to_value(schema_of("Video").unwrap()).unwrap();
+        assert_eq!(value["label"], "Video");
+        assert_eq!(value["fields"][0]["type"], "url");
+        assert_eq!(
+            value["fields"][3]["options"][1],
+            serde_json::json!(["fullwidth", "Full width"])
+        );
+        assert!(value["fields"][0].get("item").is_none());
+    }
+}

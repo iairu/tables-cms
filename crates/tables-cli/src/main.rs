@@ -32,6 +32,17 @@ enum Command {
         /// The project file.
         path: PathBuf,
     },
+    /// Serve the draft of a project as the real site, on this machine only.
+    /// Pages reload when the project file changes hands through the editor.
+    Preview {
+        /// The project file.
+        path: PathBuf,
+        #[arg(long, default_value_t = 4700)]
+        port: u16,
+        /// The address to listen on.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: std::net::IpAddr,
+    },
     /// Build the static site of a project into a folder.
     Build {
         /// The project file.
@@ -75,6 +86,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::New { path, name } => new_project(&path, name.as_deref()),
         Command::Info { path } => info(&path),
+        Command::Preview { path, port, host } => preview(&path, host, port),
         Command::Build { path, out, preview } => build(&path, &out, preview),
         Command::Check { path, strict } => check(&path, strict),
         Command::Migrate { path, output } => migrate(&path, output.as_deref()),
@@ -142,6 +154,26 @@ fn info(path: &Path) -> anyhow::Result<ExitCode> {
         }
         Ok(ExitCode::FAILURE)
     }
+}
+
+fn preview(path: &Path, host: std::net::IpAddr, port: u16) -> anyhow::Result<ExitCode> {
+    let shared = tables_server::Shared::new(tables_server::Workspace::open(path, None)?);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let server = tables_server::PreviewServer::bind(shared, host, port)
+            .await
+            .with_context(|| format!("cannot listen on {host}:{port}"))?;
+        println!("Preview: {}", server.url);
+        println!("Press Ctrl+C to stop.");
+        server
+            .run(async {
+                let _ = tokio::signal::ctrl_c().await;
+            })
+            .await?;
+        Ok(ExitCode::SUCCESS)
+    })
 }
 
 fn build(path: &Path, out: &Path, preview: bool) -> anyhow::Result<ExitCode> {

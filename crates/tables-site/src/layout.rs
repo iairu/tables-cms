@@ -6,7 +6,7 @@ use tables_core::{Page, PageGroup};
 use crate::i18n::{t, Phrase};
 use crate::routes::{self, Route};
 use crate::seo::{self, Meta};
-use crate::Context;
+use crate::{Context, Mode};
 
 /// A whole HTML document around a page body.
 pub fn document(ctx: &Context, route: &Route, meta: &Meta, body: Markup) -> String {
@@ -29,6 +29,9 @@ pub fn document(ctx: &Context, route: &Route, meta: &Meta, body: Markup) -> Stri
                 }
                 link rel="stylesheet" href="/assets/site.css";
                 script src="/assets/site.js" defer {}
+                @if ctx.mode == Mode::Preview {
+                    script src=(crate::PREVIEW_JS_PATH) defer {}
+                }
             }
             body {
                 a.skip-link href="#content" { (t(Phrase::SkipToContent, ctx.lang)) }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/tables-core", "crates/tables-site", "crates/tables-cli"]
+members = ["crates/tables-core", "crates/tables-site", "crates/tables-server", "crates/tables-cli"]
 
 [workspace.package]
 version = "2.0.0-alpha.1"
@@ -13,7 +13,13 @@ authors = ["TABLES Team"]
 [workspace.dependencies]
 tables-core = { path = "crates/tables-core" }
 tables-site = { path = "crates/tables-site" }
+tables-server = { path = "crates/tables-server" }
 maud = "0.27"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "io-util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
