@@ -138,7 +138,10 @@ mod tests {
     fn new_then_info() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("demo.json.cms");
-        new_project(&path, Some("Demo site")).unwrap();
+        assert_eq!(
+            new_project(&path, Some("Demo site")).unwrap(),
+            ExitCode::SUCCESS
+        );
         let file = ProjectFile::load(&path).unwrap();
         assert_eq!(file.name, "demo");
         assert_eq!(file.data.settings.site_name, "Demo site");
@@ -157,7 +160,7 @@ mod tests {
         )
         .unwrap();
         let new = dir.path().join("new.json.cms");
-        migrate(&old, Some(&new)).unwrap();
+        assert_eq!(migrate(&old, Some(&new)).unwrap(), ExitCode::SUCCESS);
         let text = std::fs::read_to_string(&new).unwrap();
         assert!(text.contains("\"title\": \"Home\""));
         assert!(text.contains("\"version\": \"2.0.0\""));
