@@ -8,7 +8,9 @@
 //! optionally `TABLES_PAGE` (a page's address), `TABLES_SELECT` (a section,
 //! counted from 1), `TABLES_THEME` (`dark`, `light`), `TABLES_DEVICE`
 //! (`desktop`, `tablet`, `phone`) and `TABLES_VIEW` (`blog`, `files`,
-//! `tables`, `settings`, `history`, `review`).
+//! `tables`, `settings`, `history`, `review`), `TABLES_DIALOG` (`software`,
+//! `project`, `about`) and `TABLES_PUBLISHING` (a share from 0 to 100: the
+//! publishing bar standing still there; nothing is sent anywhere).
 
 // No console window behind the editor on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -19,6 +21,7 @@ mod editor;
 mod inspector;
 mod panels;
 mod prefs;
+mod publish;
 mod rich;
 mod theme;
 
@@ -58,6 +61,10 @@ fn options() -> Options {
             _ => None,
         },
         // A picture is taken in CI; it leaves no trace in the user's files.
+        publishing: std::env::var("TABLES_PUBLISHING")
+            .ok()
+            .and_then(|share| share.parse().ok()),
+        dialog: std::env::var("TABLES_DIALOG").ok(),
         no_recent: screenshot.is_some(),
         screenshot,
     }

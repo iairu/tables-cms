@@ -151,7 +151,13 @@ pub enum Action {
     Type(Op, String),
     Undo,
     Redo,
+    /// Writes the finished site to its folder on this computer.
     Publish,
+    /// Writes the finished site and sends it to Vercel. The window starts
+    /// the upload; see `App::deploy`.
+    Deploy,
+    /// Opens the project or the software settings.
+    OpenSettings(bool),
     Discard,
     OpenPreview,
     SetLanguage(String),
@@ -258,6 +264,10 @@ pub struct Editor {
     pub reveal: bool,
     pub device: Device,
     pub status: Option<Status>,
+    /// Whether there is a Vercel token to publish with. Set by the window.
+    pub can_deploy: bool,
+    /// Whether a deployment is on its way. Set by the window.
+    pub deploying: bool,
     runtime: tokio::runtime::Runtime,
     preview_url: Option<String>,
 }
@@ -293,6 +303,8 @@ impl Editor {
             reveal: false,
             device: Device::Desktop,
             status: None,
+            can_deploy: false,
+            deploying: false,
             runtime,
             preview_url: None,
         };
@@ -529,6 +541,8 @@ impl Editor {
                 }
                 self.refresh();
             }
+            // The window's own; it takes them before they get here.
+            Action::Deploy | Action::OpenSettings(_) => {}
             Action::OpenPreview => match self.preview_url() {
                 Ok(base) => {
                     let address = self.preview_address(&base);

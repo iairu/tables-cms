@@ -1248,17 +1248,27 @@ fn review(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
         title(
             ui,
             "Review and publish",
-            "Publishing writes the finished site to a folder on this computer. Nothing is sent anywhere.",
+            "Publishing builds the finished site and sends it to Vercel. Exporting only writes it to a folder on this computer; nothing is sent anywhere.",
         );
         ui.horizontal(|ui| {
-            let ready = snap.unpublished || !snap.ever_published;
             let publish = egui::Button::new(
                 RichText::new("Publish")
                     .font(semi(12.5))
                     .color(PAL.accent_text),
             )
             .fill(PAL.accent);
-            if ui.add_enabled(ready, publish).clicked() {
+            if ui
+                .add_enabled(editor.can_deploy && !editor.deploying, publish)
+                .on_disabled_hover_text(if editor.deploying {
+                    "The site is on its way to Vercel."
+                } else {
+                    "Publishing needs a Vercel API token."
+                })
+                .clicked()
+            {
+                actions.push(Action::Deploy);
+            }
+            if ui.button("Export to a folder").clicked() {
                 actions.push(Action::Publish);
             }
             if ui.button("Preview in browser").clicked() {
@@ -1276,6 +1286,19 @@ fn review(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
                 .font(mono(10.5))
                 .color(PAL.text_faint),
         );
+        if !editor.can_deploy {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Publish is switched off: there is no Vercel API token yet.")
+                        .font(body(12.5))
+                        .color(PAL.warn),
+                );
+                if small_button(ui, "Add a token").clicked() {
+                    actions.push(Action::OpenSettings(false));
+                }
+            });
+        }
 
         ui.add_space(16.0);
         caption(ui, "Changes since the last publish");

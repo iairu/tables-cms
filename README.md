@@ -22,6 +22,7 @@ Rust code is a Cargo workspace at the repository root:
 | `crates/tables-core` | The project data model, the operations that edit it, the history of pages and articles, project files (`.json.cms`) and reading of files from the earlier versions. Pure data and functions: no network, no processes. |
 | `crates/tables-site` | The static site generator: a project in, HTML out. SEO is always built in (title, description, canonical address, Open Graph, structured data, language alternates, sitemap, robots), and `audit` reports what an author still has to write. |
 | `crates/tables-server` | A project open for editing (history, undo, uploads, publishing to a folder) and a read-only local web server that shows the draft as the real site. |
+| `crates/tables-deploy` | Sending a finished site to Vercel through its REST API: files named by SHA-1, only the missing ones uploaded, then waiting while Vercel processes the deployment. Each step is reported, and the network sits behind a trait so the tests use a stand-in. |
 | `crates/tables-cli` | The `tables` command. |
 | `crates/tables-app` | The editor, `tables-cms`: a native window (egui) that draws the page with its sections and lets you change them in place. |
 
@@ -32,6 +33,10 @@ A site can be more than a row of sections. A page can sit under another page: it
 The editor lists section kinds by how often they are used, the most used first.
 
 The editor window draws its own title bar: the header moves the window and holds the minimise, maximise and close buttons. Its look is dark or light, switched in the header and remembered for the user (`settings.json` in the configuration folder, beside the list of recent projects).
+
+Under the header is a menu: File, Edit, View, Site, Settings and Help. Settings holds two boxes. Software settings are for every site on the computer: the look and a Vercel API token (with an optional team). Project settings are for the open site: the name of its Vercel project and, optionally, a token of its own. The site's token wins; without one the software's token is used; with neither, Publish is greyed out. Tokens are kept in the user's `settings.json` (readable by that user only), never in a project file.
+
+Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar above the header shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
 
 Still to come: a Windows installer.
 
