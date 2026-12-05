@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
-use tables_core::{Op, Page, Project, Section, Seo};
-use tables_server::{PreviewServer, Shared, Workspace, WorkspaceError};
+use tables_core::{Op, Page, Project, Section, Seo, Upload};
+use tables_server::{Changes, PreviewServer, Shared, Workspace, WorkspaceError};
 use tables_site::seo::{self, Finding};
 
 /// A field of a section: one of its own, or one inside an item of a list.
@@ -103,10 +103,43 @@ impl Device {
     }
 }
 
+/// What the middle of the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// A page on the canvas.
+    Page,
+    Blog,
+    Files,
+    Tables,
+    Settings,
+    History,
+    Review,
+}
+
+impl View {
+    /// The views about the site as a whole, in the order they are listed.
+    pub const SITE: [(View, &'static str); 6] = [
+        (View::Blog, "Blog"),
+        (View::Files, "Files"),
+        (View::Tables, "Data tables"),
+        (View::Settings, "Site settings"),
+        (View::History, "History"),
+        (View::Review, "Review and publish"),
+    ];
+}
+
 /// What the user asked for during a frame.
 #[derive(Debug, Clone)]
 pub enum Action {
     SelectPage(String),
+    SetView(View),
+    SelectArticle(String),
+    SelectTable(String),
+    /// Brings back the state before a change in the history.
+    Restore(String),
+    AddUpload(PathBuf),
+    DeleteUpload(String),
+    OpenOutputFolder,
     /// Selects a section, or none.
     Select(Option<String>),
     /// Selects a section and starts typing in one of its fields.
@@ -135,6 +168,9 @@ pub enum UploadTarget {
     Field(String, FieldPath),
     /// The sharing image of the open page.
     PageImage,
+    /// The cover image of an article.
+    ArticleImage(String),
+    SiteLogo,
 }
 
 /// Where the image loaders find an address: uploads are read from disk.
@@ -161,6 +197,17 @@ pub struct Snapshot {
     pub unpublished: bool,
     pub ever_published: bool,
     pub findings: Vec<Finding>,
+    pub changes: Changes,
+    pub history: Vec<HistoryLine>,
+    pub uploads: Vec<Upload>,
+}
+
+/// One change in the history, without the state it can bring back.
+pub struct HistoryLine {
+    pub id: String,
+    pub label: String,
+    pub title: String,
+    pub timestamp: u64,
 }
 
 impl Snapshot {
@@ -169,6 +216,20 @@ impl Snapshot {
         let findings = seo::audit(&project);
         Snapshot {
             findings,
+            changes: workspace.changes(),
+            history: workspace
+                .history()
+                .entries
+                .iter()
+                .rev()
+                .map(|entry| HistoryLine {
+                    id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    title: entry.title.clone(),
+                    timestamp: entry.timestamp,
+                })
+                .collect(),
+            uploads: workspace.uploads().unwrap_or_default(),
             can_undo: workspace.can_undo(),
             can_redo: workspace.can_redo(),
             unpublished: workspace.has_unpublished_changes(),
@@ -184,6 +245,9 @@ pub struct Editor {
     pub path: PathBuf,
     pub uploads_dir: PathBuf,
     pub out_dir: PathBuf,
+    pub view: View,
+    pub article: Option<String>,
+    pub table: Option<String>,
     pub page: Option<String>,
     pub lang: String,
     pub selected: Option<String>,
@@ -212,12 +276,15 @@ impl Editor {
             .or(snap.project.pages.first())
             .map(|page| page.id.clone());
         let lang = snap.project.settings.default_language().to_string();
-        Ok(Editor {
+        let mut editor = Editor {
             shared: Shared::new(workspace),
             snap,
             path: path.to_path_buf(),
             uploads_dir,
             out_dir,
+            view: View::Page,
+            article: None,
+            table: None,
             page,
             lang,
             selected: None,
@@ -228,7 +295,9 @@ impl Editor {
             status: None,
             runtime,
             preview_url: None,
-        })
+        };
+        editor.refresh();
+        Ok(editor)
     }
 
     pub fn refresh(&mut self) {
@@ -242,6 +311,20 @@ impl Editor {
         {
             self.page = project.pages.first().map(|page| page.id.clone());
             self.selected = None;
+        }
+        if self
+            .article
+            .as_deref()
+            .is_none_or(|id| !project.blog_articles.iter().any(|a| a.id == id))
+        {
+            self.article = project.blog_articles.first().map(|a| a.id.clone());
+        }
+        if self
+            .table
+            .as_deref()
+            .is_none_or(|key| !project.tables.contains_key(key))
+        {
+            self.table = project.tables.keys().next().cloned();
         }
         if let Some(selected) = &self.selected {
             let found = self.current_page().is_some_and(|page| {
@@ -367,7 +450,43 @@ impl Editor {
 
     pub fn apply(&mut self, action: Action) {
         match action {
+            Action::SetView(view) => {
+                self.view = view;
+                self.editing = None;
+            }
+            Action::SelectArticle(id) => self.article = Some(id),
+            Action::SelectTable(key) => self.table = Some(key),
+            Action::Restore(id) => {
+                match self.shared.change(|workspace| workspace.restore(&id)) {
+                    Ok(label) => self.notify(format!("Brought back: {label}")),
+                    Err(error) => self.fail(error.to_string()),
+                }
+                self.refresh();
+            }
+            Action::AddUpload(file) => {
+                match self.upload(&file) {
+                    Ok(url) => self.notify(format!("Added {url}")),
+                    Err(error) => self.fail(error),
+                }
+                self.refresh();
+            }
+            Action::DeleteUpload(name) => {
+                match self
+                    .shared
+                    .change(|workspace| workspace.delete_upload(&name))
+                {
+                    Ok(()) => self.notify(format!("Deleted {name}")),
+                    Err(error) => self.fail(error.to_string()),
+                }
+                self.refresh();
+            }
+            Action::OpenOutputFolder => {
+                if let Err(error) = open::that(&self.out_dir) {
+                    self.fail(format!("{}: {error}", self.out_dir.display()));
+                }
+            }
             Action::SelectPage(id) => {
+                self.view = View::Page;
                 if self.page.as_deref() != Some(id.as_str()) {
                     self.page = Some(id);
                     self.selected = None;
@@ -443,6 +562,13 @@ impl Editor {
                                 section: id.clone(),
                                 fields: path.patch(section, Value::String(url)),
                             }),
+                        UploadTarget::ArticleImage(id) => Some(Op::UpdateArticle {
+                            id,
+                            patch: Map::from_iter([("image".to_string(), Value::String(url))]),
+                        }),
+                        UploadTarget::SiteLogo => Some(Op::UpdateSettings {
+                            patch: Map::from_iter([("siteLogo".to_string(), Value::String(url))]),
+                        }),
                         UploadTarget::PageImage => self.current_page().map(|page| {
                             let mut seo = self.page_seo(page);
                             seo.image = url;
@@ -473,6 +599,15 @@ impl Editor {
                 // Follow what was made: a new page opens, a new section is
                 // selected.
                 if let Some(created) = applied.created {
+                    if self
+                        .snap
+                        .project
+                        .blog_articles
+                        .iter()
+                        .any(|a| a.id == created)
+                    {
+                        self.article = Some(created.clone());
+                    }
                     if self.snap.project.page(&created).is_some() {
                         self.page = Some(created);
                         self.selected = None;

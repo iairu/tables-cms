@@ -13,8 +13,9 @@ use tables_core::{Op, Project, ProjectFile, PROJECT_EXTENSION};
 use tables_site::schema;
 
 use crate::canvas::{self, Canvas};
-use crate::editor::{Action, Device, Editor};
+use crate::editor::{Action, Device, Editor, View};
 use crate::inspector::{self, caption, small_button};
+use crate::panels;
 use crate::theme::{body, mono, semi, PAL};
 
 /// Projects opened lately, newest first.
@@ -71,6 +72,7 @@ pub struct Options {
     /// Select this section of the first page (counted from 1).
     pub select: Option<usize>,
     pub device: Option<Device>,
+    pub view: Option<View>,
     /// Do not read or write the list of recent projects.
     pub no_recent: bool,
 }
@@ -111,6 +113,9 @@ impl App {
         if let Some(editor) = &mut app.editor {
             if let Some(device) = options.device {
                 editor.device = device;
+            }
+            if let Some(view) = options.view {
+                editor.view = view;
             }
             if let Some(number) = options.select {
                 editor.selected = editor
@@ -190,14 +195,21 @@ impl App {
         status_bar(ui, editor);
         self.left_panel(ui, &mut actions);
         let Some(editor) = &self.editor else { return };
-        egui::Panel::right("inspector")
-            .default_size(330.0)
-            .size_range(280.0..=520.0)
-            .frame(panel_frame())
-            .show(ui, |ui| inspector::show(ui, editor, &mut actions));
+        if editor.view != View::Page {
+            egui::CentralPanel::default()
+                .frame(Frame::new().fill(PAL.bg))
+                .show(ui, |ui| panels::show(ui, editor, &mut actions));
+        } else {
+            egui::Panel::right("inspector")
+                .default_size(330.0)
+                .size_range(280.0..=520.0)
+                .frame(panel_frame())
+                .show(ui, |ui| inspector::show(ui, editor, &mut actions));
+        }
+        let on_page = editor.view == View::Page;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(PAL.bg))
-            .show(ui, |ui| match editor.current_page() {
+            .show(ui, |ui| match editor.current_page().filter(|_| on_page) {
                 Some(page) => Canvas::new(
                     &editor.snap.project,
                     page,
@@ -212,6 +224,7 @@ impl App {
                     &mut actions,
                 )
                 .show(ui),
+                None if !on_page => {}
                 None => {
                     ui.centered_and_justified(|ui| {
                         ui.label(
@@ -252,7 +265,17 @@ impl App {
                     .show(ui, |ui| {
                         pages_list(ui, editor, new_page, actions);
                         ui.add_space(16.0);
-                        kinds_list(ui, editor, actions);
+                        caption(ui, "Site");
+                        ui.add_space(4.0);
+                        for (view, name) in View::SITE {
+                            if row(ui, name, "", editor.view == view).clicked() {
+                                actions.push(Action::SetView(view));
+                            }
+                        }
+                        if editor.view == View::Page {
+                            ui.add_space(16.0);
+                            kinds_list(ui, editor, actions);
+                        }
                     });
             });
     }
@@ -649,7 +672,7 @@ fn pages_list(
     let home = tables_site::routes::home_page(project).map(|page| page.id.as_str());
     let count = project.pages.len();
     for (index, page) in project.pages.iter().enumerate() {
-        let open = editor.page.as_deref() == Some(page.id.as_str());
+        let open = editor.view == View::Page && editor.page.as_deref() == Some(page.id.as_str());
         let note = if home == Some(page.id.as_str()) {
             "Home"
         } else if !page.in_menu() {
@@ -880,6 +903,65 @@ mod tests {
             app.editor_mut().unwrap().apply(Action::Select(Some(id)));
             draw(&ctx, &mut app, 1440.0);
         }
+    }
+
+    #[test]
+    fn every_site_view_draws_and_works() {
+        let (_dir, editor) = demo();
+        let mut app = app_with(editor);
+        let ctx = context();
+        let editor = app.editor_mut().unwrap();
+        editor.apply(Action::Apply(Op::AddArticle {
+            title: "First post".into(),
+        }));
+        let article = editor.article.clone().expect("the new article is opened");
+        editor.apply(Action::Apply(Op::UpdateArticle {
+            id: article,
+            patch: serde_json::from_value(serde_json::json!({
+                "content": "# Hello\n\nSome **bold** text.\n\n- one\n- two",
+                "status": "published"
+            }))
+            .unwrap(),
+        }));
+        editor.apply(Action::Apply(Op::SetTable {
+            key: "inventoryRows".into(),
+            rows: vec![serde_json::json!({"name": "Mug", "stock": 3})],
+        }));
+        editor.apply(Action::Apply(Op::AddGroup {
+            name: "Shows".into(),
+        }));
+        assert_eq!(editor.table.as_deref(), Some("inventoryRows"));
+        let picture = editor.path.with_file_name("cover.svg");
+        std::fs::write(&picture, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        editor.apply(Action::AddUpload(picture));
+        assert_eq!(editor.snap.uploads.len(), 1);
+
+        for (view, _) in View::SITE {
+            app.editor_mut().unwrap().apply(Action::SetView(view));
+            for width in [1440.0, 960.0] {
+                draw(&ctx, &mut app, width);
+            }
+        }
+
+        let editor = app.editor_mut().unwrap();
+        let change = editor
+            .snap
+            .history
+            .iter()
+            .find(|line| line.label.starts_with("Changed article"))
+            .unwrap()
+            .id
+            .clone();
+        editor.apply(Action::Restore(change));
+        assert!(!editor.current_status().unwrap().error);
+        assert_eq!(editor.snap.project.blog_articles[0].content, "");
+        editor.apply(Action::DeleteUpload("cover.svg".into()));
+        assert!(editor.snap.uploads.is_empty());
+        editor.apply(Action::Publish);
+        assert!(editor.snap.ever_published && !editor.snap.unpublished);
+        let pages = editor.snap.project.pages[0].id.clone();
+        editor.apply(Action::SelectPage(pages));
+        assert_eq!(editor.view, View::Page);
     }
 
     #[test]
