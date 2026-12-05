@@ -59,6 +59,26 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit and integration tests
         run: cargo test --locked --workspace
+      - name: Start the editor, edit, preview and publish (demo project)
+        run: |
+          cargo build --locked -p tables-cli
+          site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          target/debug/tables new "$site/demo.json.cms" --name "CI demo"
+          target/debug/tables serve "$site/demo.json.cms" --port 4700 &
+          for attempt in $(seq 1 30); do
+            curl -fs http://127.0.0.1:4700/api/state > /dev/null && break
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:4700/ | grep -q "TABLES CMS"
+          curl -fs http://127.0.0.1:4701/ | grep -q "<h1"
+          curl -fs -X POST -H 'content-type: application/json' \
+            -d '{"op":"addPage","title":"About us"}' http://127.0.0.1:4700/api/ops
+          curl -fs http://127.0.0.1:4701/about-us/ | grep -q "About us"
+          curl -fs -X POST http://127.0.0.1:4700/api/publish
+          test -s "$site/dist/index.html"
+          test -s "$site/dist/about-us/index.html"
+          ! grep -rq "__tables" "$site/dist"
 
   build:
     name: Build (${{ matrix.name }})

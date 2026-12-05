@@ -394,6 +394,14 @@ fn preview_shows_drafts_marks_sections_and_is_never_indexed() {
         .text("shows/index.html")
         .unwrap()
         .contains("Unknown section type: Mystery"));
+    assert!(home.contains("<script src=\"/__tables/preview.js\" defer></script>"));
+    assert!(site
+        .text("__tables/preview.js")
+        .unwrap()
+        .contains("tables:select"));
+    let live = published(&project);
+    assert!(live.text("__tables/preview.js").is_none());
+    assert!(!live.text("index.html").unwrap().contains("__tables"));
 }
 
 #[test]

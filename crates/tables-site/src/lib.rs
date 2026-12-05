@@ -30,6 +30,11 @@ pub const SITE_CSS: &str = include_str!("../assets/site.css");
 /// The script of every generated site.
 pub const SITE_JS: &str = include_str!("../assets/site.js");
 
+/// The script that connects a preview page to the editor.
+pub const PREVIEW_JS: &str = include_str!("../assets/preview.js");
+/// Where a preview build keeps that script.
+pub const PREVIEW_JS_PATH: &str = "/__tables/preview.js";
+
 /// What the site is built for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -37,8 +42,9 @@ pub enum Mode {
     #[default]
     Publish,
     /// The site as the editor shows it before publishing: draft articles are
-    /// included, sections carry their ids, and every page is marked as not to
-    /// be indexed.
+    /// included, sections carry their ids, every page is marked as not to be
+    /// indexed, and each page loads the script that connects it to the
+    /// editor.
     Preview,
 }
 
@@ -156,6 +162,10 @@ pub fn build(project: &Project, options: &BuildOptions) -> Site {
         .insert("assets/site.css".into(), SITE_CSS.as_bytes().to_vec());
     site.files
         .insert("assets/site.js".into(), SITE_JS.as_bytes().to_vec());
+    if options.mode == Mode::Preview {
+        let path = PREVIEW_JS_PATH.trim_start_matches('/').to_string();
+        site.files.insert(path, PREVIEW_JS.as_bytes().to_vec());
+    }
     site.files
         .insert("robots.txt".into(), seo::robots(project).into_bytes());
     if let Some(sitemap) = seo::sitemap(project, &all) {

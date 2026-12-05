@@ -19,15 +19,26 @@ Rust code is a Cargo workspace at the repository root:
 
 | Crate | What it is |
 | --- | --- |
-| `crates/tables-core` | The project data model, project files (`.json.cms`) and reading of files from the earlier versions. Pure data and functions: no network, no processes. |
+| `crates/tables-core` | The project data model, the operations that edit it, the history of pages and articles, project files (`.json.cms`) and reading of files from the earlier versions. Pure data and functions: no network, no processes. |
 | `crates/tables-site` | The static site generator: a project in, HTML out. SEO is always built in (title, description, canonical address, Open Graph, structured data, language alternates, sitemap, robots), and `audit` reports what an author still has to write. |
+| `crates/tables-server` | The local editor: its user interface and JSON API on one port, the live preview of the draft on the next. Publishing writes the site to a folder. |
 | `crates/tables-cli` | The `tables` command. |
 
-Still to come as a separate crate: the local editor server with its preview
-mode.
+## Editing a site
 
 ```
 cargo run -p tables-cli -- new my-site.json.cms --name "My site"
+cargo run -p tables-cli -- serve my-site.json.cms
+```
+
+Open the editor address it prints. The preview shows the draft as a real
+site and follows every change; visitors see nothing until you press Publish,
+which writes the finished site to `dist/` beside the project file. Nothing is
+uploaded anywhere.
+
+## Other commands
+
+```
 cargo run -p tables-cli -- info my-site.json.cms
 cargo run -p tables-cli -- build my-site.json.cms --out dist
 cargo run -p tables-cli -- check my-site.json.cms
