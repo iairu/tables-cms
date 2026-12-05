@@ -1,0 +1,207 @@
+//! The page shell: head, header with the menu, footer.
+
+use maud::{html, Markup, DOCTYPE};
+use tables_core::{Page, PageGroup};
+
+use crate::i18n::{t, Phrase};
+use crate::routes::{self, Route};
+use crate::seo::{self, Meta};
+use crate::Context;
+
+/// A whole HTML document around a page body.
+pub fn document(ctx: &Context, route: &Route, meta: &Meta, body: Markup) -> String {
+    let settings = &ctx.project.settings;
+    let favicon = settings
+        .extra
+        .get("favicon")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    html! {
+        (DOCTYPE)
+        html lang=(ctx.lang) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                (seo::head_tags(ctx, meta))
+                meta name="generator" content="TABLES CMS";
+                @if !favicon.is_empty() {
+                    link rel="icon" href=(favicon);
+                }
+                link rel="stylesheet" href="/assets/site.css";
+                script src="/assets/site.js" defer {}
+            }
+            body {
+                a.skip-link href="#content" { (t(Phrase::SkipToContent, ctx.lang)) }
+                (header(ctx, route, meta))
+                main #content tabindex="-1" { (body) }
+                (footer(ctx))
+            }
+        }
+    }
+    .into_string()
+}
+
+/// The pages listed directly in the menu: those not switched off and not
+/// inside a group that shows as a dropdown.
+fn menu_pages<'a>(ctx: &Context<'a>, dropdowns: &[&PageGroup]) -> Vec<&'a Page> {
+    ctx.project
+        .pages
+        .iter()
+        .filter(|p| p.in_menu() && !p.slug.is_empty() && p.slug != "blog")
+        .filter(|p| {
+            !dropdowns
+                .iter()
+                .any(|g| g.pages.contains(&p.id) || p.groups.contains(&g.id))
+        })
+        .collect()
+}
+
+fn group_pages<'a>(ctx: &Context<'a>, group: &PageGroup) -> Vec<&'a Page> {
+    let mut pages: Vec<&Page> = group
+        .pages
+        .iter()
+        .filter_map(|id| ctx.project.page(id))
+        .collect();
+    for page in &ctx.project.pages {
+        if page.groups.contains(&group.id) && !pages.iter().any(|p| p.id == page.id) {
+            pages.push(page);
+        }
+    }
+    pages.retain(|p| !p.slug.is_empty() && p.slug != "blog");
+    pages
+}
+
+fn header(ctx: &Context, route: &Route, meta: &Meta) -> Markup {
+    let project = ctx.project;
+    let settings = &project.settings;
+    let groups_on = project.extension_enabled("page-groups-extension-enabled", true);
+    let mut dropdowns: Vec<&PageGroup> = project
+        .page_groups
+        .iter()
+        .filter(|g| groups_on && g.show_in_menu && g.show_in_dropdown && !g.pages.is_empty())
+        .collect();
+    dropdowns.sort_by_key(|g| g.order);
+    let current = |path: &str| (path == route.path).then_some("page");
+    html! {
+        header.site-header.dark[settings.header_dark_theme] {
+            div.wrap {
+                a.logo href=(routes::home_path(project, ctx.lang)) {
+                    @if settings.site_logo.is_empty() {
+                        span.site-title { (seo::site_name(project)) }
+                    } @else {
+                        img src=(settings.site_logo) alt=(seo::site_name(project)) height="40";
+                    }
+                }
+                button.menu-toggle type="button" aria-expanded="false" aria-controls="site-nav" hidden {
+                    span aria-hidden="true" { "☰" }
+                    span.visually-hidden { (t(Phrase::Menu, ctx.lang)) }
+                }
+                nav #site-nav aria-label=(t(Phrase::Menu, ctx.lang)) {
+                    ul {
+                        @for page in menu_pages(ctx, &dropdowns) {
+                            @let path = routes::page_path(project, page, ctx.lang);
+                            li { a href=(path) aria-current=[current(&path)] { (page.title_in(ctx.lang)) } }
+                        }
+                        @for group in &dropdowns {
+                            li {
+                                details.dropdown {
+                                    summary { (group.name) }
+                                    ul {
+                                        @for page in group_pages(ctx, group) {
+                                            @let path = routes::page_path(project, page, ctx.lang);
+                                            li { a href=(path) aria-current=[current(&path)] { (page.title_in(ctx.lang)) } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        @if routes::blog_enabled(project, ctx.mode) {
+                            @let path = routes::blog_path(project, ctx.lang);
+                            li { a href=(path) aria-current=[current(&path)] { (t(Phrase::Blog, ctx.lang)) } }
+                        }
+                    }
+                    @if meta.alternates.len() > 1 {
+                        ul.languages {
+                            @for (lang, path) in &meta.alternates {
+                                li {
+                                    a href=(path) hreflang=(lang) lang=(lang)
+                                        aria-current=[(lang == ctx.lang).then_some("true")] {
+                                        (lang.to_uppercase())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const SOCIAL: &[(&str, &str)] = &[
+    ("facebookUrl", "Facebook"),
+    ("instagramUrl", "Instagram"),
+    ("twitterUrl", "X"),
+    ("linkedinUrl", "LinkedIn"),
+    ("youtubeUrl", "YouTube"),
+    ("tiktokUrl", "TikTok"),
+];
+
+fn footer(ctx: &Context) -> Markup {
+    let project = ctx.project;
+    let settings = &project.settings;
+    let social: Vec<(&str, &str)> = SOCIAL
+        .iter()
+        .filter_map(|(key, label)| {
+            let url = settings.extra.get(*key)?.as_str()?;
+            (!url.is_empty()).then_some((url, *label))
+        })
+        .collect();
+    let sitemaps: Vec<&PageGroup> = project
+        .page_groups
+        .iter()
+        .filter(|g| {
+            g.show_sitemap && project.extension_enabled("page-groups-extension-enabled", true)
+        })
+        .collect();
+    html! {
+        footer.site-footer {
+            div.wrap {
+                @if !sitemaps.is_empty() {
+                    nav.footer-sitemap aria-label="Sitemap" {
+                        @for group in sitemaps {
+                            div {
+                                h2 { (group.name) }
+                                ul {
+                                    @for page in group_pages(ctx, group) {
+                                        li { a href=(routes::page_path(project, page, ctx.lang)) { (page.title_in(ctx.lang)) } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                @if !social.is_empty() {
+                    ul.social {
+                        @for (url, label) in social {
+                            li { a href=(url) rel="me noopener" { (label) } }
+                        }
+                    }
+                }
+                p.copyright { "© " (ctx.year) " " (seo::site_name(project)) }
+            }
+        }
+    }
+}
+
+/// The body of the not-found page.
+pub fn not_found(ctx: &Context) -> Markup {
+    html! {
+        section.not-found {
+            div.prose {
+                h1 { (t(Phrase::NotFound, ctx.lang)) }
+                p { a href=(routes::home_path(ctx.project, ctx.lang)) { (t(Phrase::NotFoundHint, ctx.lang)) } }
+            }
+        }
+    }
+}
