@@ -102,7 +102,13 @@ pub struct Workspace {
     redo: Vec<Project>,
     revision: u64,
     preview: Arc<Site>,
+    /// The key and time of the last edit made by [`Workspace::apply_merging`].
+    last_merge: Option<(String, std::time::Instant)>,
 }
+
+/// How long after an edit a following edit to the same thing still counts as
+/// part of it.
+const MERGE_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Workspace {
     /// Opens a project file for editing. `out_dir` is where a publish writes
@@ -126,6 +132,7 @@ impl Workspace {
             undo: Vec::new(),
             redo: Vec::new(),
             revision: 1,
+            last_merge: None,
         };
         workspace.published = read_json(&workspace.sidecar("published.json"));
         workspace.history = read_json(&workspace.sidecar("history.json")).unwrap_or_default();
@@ -202,12 +209,17 @@ impl Workspace {
 
     /// Saves the draft and everything that follows from a change to it.
     fn changed(&mut self, before: Project) -> Result<()> {
+        self.last_merge = None;
+        self.push_undo(before);
+        self.commit()
+    }
+
+    fn push_undo(&mut self, before: Project) {
         self.undo.push(before);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.commit()
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -227,11 +239,35 @@ impl Workspace {
         Ok(applied)
     }
 
+    /// Applies an edit that is one step of a longer one, such as a keystroke
+    /// in a text. Steps with the same `key` that follow each other closely
+    /// count as a single change: one undo step and one history entry for the
+    /// whole run of typing, not one per letter.
+    pub fn apply_merging(&mut self, op: Op, key: &str) -> Result<Applied> {
+        let now = std::time::Instant::now();
+        let continues = self
+            .last_merge
+            .as_ref()
+            .is_some_and(|(last, at)| last == key && now.duration_since(*at) < MERGE_WINDOW);
+        let before = self.file.data.clone();
+        let applied = apply(&mut self.file.data, op)?;
+        if !continues {
+            self.history
+                .record(&before, applied.kind, &applied.target, &applied.label);
+            self.push_undo(before);
+        }
+        self.redo.clear();
+        self.last_merge = Some((key.to_string(), now));
+        self.commit()?;
+        Ok(applied)
+    }
+
     /// Takes back the last change of this session.
     pub fn undo(&mut self) -> Result<()> {
         let Some(previous) = self.undo.pop() else {
             return Err(WorkspaceError::Invalid("There is nothing to undo.".into()));
         };
+        self.last_merge = None;
         self.redo
             .push(std::mem::replace(&mut self.file.data, previous));
         self.commit()
@@ -586,6 +622,36 @@ mod tests {
         workspace.undo().unwrap();
         add_page(&mut workspace, "Other");
         assert!(!workspace.can_redo(), "a new edit clears the redo list");
+    }
+
+    #[test]
+    fn typing_merges_into_one_undo_step() {
+        let (_dir, mut workspace) = workspace();
+        let home = workspace.project().pages[0].id.clone();
+        let title = |text: &str| Op::UpdatePage {
+            id: home.clone(),
+            patch: json!({"title": text}).as_object().unwrap().clone(),
+        };
+        for text in ["W", "We", "Wel", "Welcome"] {
+            workspace.apply_merging(title(text), "page-title").unwrap();
+        }
+        assert_eq!(workspace.project().pages[0].title, "Welcome");
+        assert_eq!(workspace.history().entries.len(), 1);
+        assert_eq!(workspace.revision(), 5, "every step is saved and previewed");
+        workspace.undo().unwrap();
+        assert_eq!(
+            workspace.project().pages[0].title,
+            "Home",
+            "one undo takes the whole word back"
+        );
+        assert!(!workspace.can_undo());
+
+        // Another key, or an ordinary edit in between, starts a new step.
+        workspace.apply_merging(title("A"), "page-title").unwrap();
+        workspace.apply_merging(title("B"), "other").unwrap();
+        add_page(&mut workspace, "About");
+        workspace.apply_merging(title("C"), "other").unwrap();
+        assert_eq!(workspace.history().entries.len(), 5);
     }
 
     #[test]
