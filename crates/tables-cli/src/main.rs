@@ -6,6 +6,8 @@ use std::process::ExitCode;
 use anyhow::{bail, Context};
 use clap::{Parser, Subcommand};
 use tables_core::{Project, ProjectFile, PROJECT_EXTENSION};
+use tables_site::seo::{self, Severity};
+use tables_site::{BuildOptions, Mode};
 
 /// TABLES CMS: a visual editor for static websites.
 #[derive(Parser)]
@@ -29,6 +31,25 @@ enum Command {
     Info {
         /// The project file.
         path: PathBuf,
+    },
+    /// Build the static site of a project into a folder.
+    Build {
+        /// The project file.
+        path: PathBuf,
+        /// The folder to write the site into.
+        #[arg(long, default_value = "dist")]
+        out: PathBuf,
+        /// Build the preview instead: drafts included, never indexed.
+        #[arg(long)]
+        preview: bool,
+    },
+    /// Audit a project's SEO: titles, descriptions, alternative texts, domain.
+    Check {
+        /// The project file.
+        path: PathBuf,
+        /// Fail on advice too, not only on warnings.
+        #[arg(long)]
+        strict: bool,
     },
     /// Rewrite a project file from an earlier version in the current format.
     Migrate {
@@ -54,6 +75,8 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::New { path, name } => new_project(&path, name.as_deref()),
         Command::Info { path } => info(&path),
+        Command::Build { path, out, preview } => build(&path, &out, preview),
+        Command::Check { path, strict } => check(&path, strict),
         Command::Migrate { path, output } => migrate(&path, output.as_deref()),
     }
 }
@@ -121,6 +144,87 @@ fn info(path: &Path) -> anyhow::Result<ExitCode> {
     }
 }
 
+fn build(path: &Path, out: &Path, preview: bool) -> anyhow::Result<ExitCode> {
+    let file = ProjectFile::load(path)?;
+    let problems = file.data.validate();
+    if !problems.is_empty() {
+        for problem in &problems {
+            eprintln!("problem: {problem}");
+        }
+        bail!("the project has problems; fix them before building");
+    }
+    let mode = if preview {
+        Mode::Preview
+    } else {
+        Mode::Publish
+    };
+    let site = tables_site::build(&file.data, &BuildOptions { mode, year: None });
+    site.write_to(out)
+        .with_context(|| format!("cannot write the site to {}", out.display()))?;
+
+    // Uploaded files live beside the project file and are served from /uploads/.
+    let uploads = path.parent().unwrap_or(Path::new(".")).join("uploads");
+    let mut copied = 0;
+    if uploads.is_dir() {
+        copied = copy_dir(&uploads, &out.join("uploads"))
+            .with_context(|| format!("cannot copy {}", uploads.display()))?;
+    }
+    println!(
+        "Wrote {} files and {copied} uploads to {}",
+        site.files.len(),
+        out.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Copies a folder and everything in it; returns how many files were copied.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(to)?;
+    let mut copied = 0;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copied += copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+fn check(path: &Path, strict: bool) -> anyhow::Result<ExitCode> {
+    let file = ProjectFile::load(path)?;
+    let mut failed = false;
+    for problem in file.data.validate() {
+        println!("problem  {problem}");
+        failed = true;
+    }
+    let findings = seo::audit(&file.data);
+    for finding in &findings {
+        let (label, fails) = match finding.severity {
+            Severity::Warning => ("warning", true),
+            Severity::Advice => ("advice ", strict),
+        };
+        failed |= fails;
+        let place = if finding.path.is_empty() {
+            "site"
+        } else {
+            &finding.path
+        };
+        println!("{label}  {place}: {}", finding.message);
+    }
+    if findings.is_empty() && !failed {
+        println!("No SEO findings.");
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn migrate(path: &Path, output: Option<&Path>) -> anyhow::Result<ExitCode> {
     let mut file = ProjectFile::load(path)?;
     let target = output.unwrap_or(path);
@@ -165,6 +269,43 @@ mod tests {
         assert!(text.contains("\"title\": \"Home\""));
         assert!(text.contains("\"version\": \"2.0.0\""));
         assert!(!text.contains("\"rows\""));
+    }
+
+    #[test]
+    fn build_writes_the_site_and_copies_uploads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.json.cms");
+        assert_eq!(new_project(&path, Some("Demo")).unwrap(), ExitCode::SUCCESS);
+        std::fs::create_dir_all(dir.path().join("uploads/nested")).unwrap();
+        std::fs::write(dir.path().join("uploads/nested/a.txt"), "a").unwrap();
+        let out = dir.path().join("dist");
+        assert_eq!(build(&path, &out, false).unwrap(), ExitCode::SUCCESS);
+        assert!(out.join("index.html").is_file());
+        assert!(out.join("assets/site.css").is_file());
+        assert!(out.join("robots.txt").is_file());
+        assert_eq!(
+            std::fs::read_to_string(out.join("uploads/nested/a.txt")).unwrap(),
+            "a"
+        );
+    }
+
+    #[test]
+    fn build_refuses_a_project_with_slug_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.json.cms");
+        let mut project = Project::starter("Bad");
+        project.pages.push(tables_core::Page::new("Again", "home"));
+        ProjectFile::new("bad", project).save(&path).unwrap();
+        assert!(build(&path, &dir.path().join("dist"), false).is_err());
+    }
+
+    #[test]
+    fn check_fails_on_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.json.cms");
+        assert_eq!(new_project(&path, Some("Demo")).unwrap(), ExitCode::SUCCESS);
+        // A new project has no domain yet, which the audit warns about.
+        assert_eq!(check(&path, false).unwrap(), ExitCode::FAILURE);
     }
 
     #[test]

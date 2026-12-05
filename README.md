@@ -20,14 +20,17 @@ Rust code is a Cargo workspace at the repository root:
 | Crate | What it is |
 | --- | --- |
 | `crates/tables-core` | The project data model, project files (`.json.cms`) and reading of files from the earlier versions. Pure data and functions: no network, no processes. |
+| `crates/tables-site` | The static site generator: a project in, HTML out. SEO is always built in (title, description, canonical address, Open Graph, structured data, language alternates, sitemap, robots), and `audit` reports what an author still has to write. |
 | `crates/tables-cli` | The `tables` command. |
 
-Still to come as separate crates on top of the core: the static site generator
-with built-in SEO, and the local editor server with its preview mode.
+Still to come as a separate crate: the local editor server with its preview
+mode.
 
 ```
 cargo run -p tables-cli -- new my-site.json.cms --name "My site"
 cargo run -p tables-cli -- info my-site.json.cms
+cargo run -p tables-cli -- build my-site.json.cms --out dist
+cargo run -p tables-cli -- check my-site.json.cms
 cargo run -p tables-cli -- migrate old-project.json.cms
 cargo test --workspace
 ```

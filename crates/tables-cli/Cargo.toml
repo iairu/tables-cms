@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 tables-core.workspace = true
+tables-site.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 
