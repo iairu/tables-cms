@@ -31,6 +31,8 @@ A site can be more than a row of sections. A page can sit under another page: it
 
 The editor lists section kinds by how often they are used, the most used first.
 
+The editor window draws its own title bar: the header moves the window and holds the minimise, maximise and close buttons. Its look is dark or light, switched in the header and remembered for the user (`settings.json` in the configuration folder, beside the list of recent projects).
+
 Still to come: a Windows installer.
 
 ## Other commands
