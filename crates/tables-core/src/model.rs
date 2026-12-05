@@ -137,9 +137,52 @@ pub struct Settings {
     /// The site's colours and fonts.
     #[serde(skip_serializing_if = "Theme::is_default")]
     pub theme: Theme,
+    /// Whether the header carries a search box over every page of the site.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub search: bool,
+    /// What the footer holds besides the copyright line.
+    #[serde(skip_serializing_if = "Footer::is_default")]
+    pub footer: Footer,
     /// Everything else: social links, time zone, and keys from older versions.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The footer of every page: a few words about the site and columns of
+/// links. Left empty, the footer is the copyright line alone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Footer {
+    /// A sentence or two beside the logo.
+    pub text: String,
+    /// An address shown under the text, as a link.
+    pub email: String,
+    /// Whether the first column lists the pages of the menu.
+    pub show_pages: bool,
+    pub columns: Vec<FooterColumn>,
+    /// A line beside the copyright.
+    pub note: String,
+}
+
+impl Footer {
+    pub fn is_default(&self) -> bool {
+        *self == Footer::default()
+    }
+}
+
+/// One column of links in the footer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FooterColumn {
+    pub heading: String,
+    pub links: Vec<FooterLink>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FooterLink {
+    pub label: String,
+    pub link: String,
 }
 
 /// The branding of a site: its colours and fonts. Anything left empty keeps
@@ -284,6 +327,10 @@ pub struct Page {
     pub seo: Seo,
     /// The ids of the page groups this page belongs to.
     pub groups: Vec<String>,
+    /// The id of the page this one sits under: its address starts with the
+    /// parent's, and its breadcrumbs pass through it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_in_menu: Option<bool>,
     /// Per-language overrides, by language code.

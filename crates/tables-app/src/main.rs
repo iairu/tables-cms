@@ -5,7 +5,8 @@
 //!
 //! For checks and documentation, the window can take a picture of itself
 //! and quit: set `TABLES_SCREENSHOT` to where the picture goes, and
-//! optionally `TABLES_SELECT` (a section, counted from 1), `TABLES_DEVICE`
+//! optionally `TABLES_PAGE` (a page's address), `TABLES_SELECT` (a section,
+//! counted from 1), `TABLES_DEVICE`
 //! (`desktop`, `tablet`, `phone`) and `TABLES_VIEW` (`blog`, `files`,
 //! `tables`, `settings`, `history`, `review`).
 
@@ -34,6 +35,7 @@ fn options() -> Options {
         select: std::env::var("TABLES_SELECT")
             .ok()
             .and_then(|n| n.parse().ok()),
+        page: std::env::var("TABLES_PAGE").ok(),
         device: match std::env::var("TABLES_DEVICE").as_deref() {
             Ok("phone") => Some(Device::Phone),
             Ok("tablet") => Some(Device::Tablet),

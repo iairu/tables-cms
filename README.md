@@ -27,6 +27,10 @@ Rust code is a Cargo workspace at the repository root:
 
 A site's branding (colours, fonts, corner radius) is part of its settings and is written into every page as CSS custom properties, so the same sections take on the look of the site. Each section also picks its colours from that branding: as the page, soft, light, dark or accent.
 
+A site can be more than a row of sections. A page can sit under another page: its address then starts with the parent's (`/projects/one/`) and breadcrumbs lead back through it, on the page and in the structured data. Site settings switch on a search box in the header (an index per language, loaded on first use) and fill the footer with a few words, an address and columns of links. Sections for such sites: tag columns, a gallery filtered by tag from a sidebar, a Markdown documentation page with its table of contents, the neighbouring pages and previous and next links, and a site map.
+
+The editor lists section kinds by how often they are used, the most used first.
+
 Still to come: a Windows installer.
 
 ## Other commands

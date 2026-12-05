@@ -483,6 +483,37 @@ fn page_form(ui: &mut Ui, editor: &Editor, page: &Page, actions: &mut Vec<Action
             ),
         );
         ui.add_space(4.0);
+        label(ui, "Sits under");
+        let none = "No page: it stands on its own";
+        let above = project
+            .page(&page.parent)
+            .filter(|_| !page.parent.is_empty());
+        let mut chosen: Option<String> = None;
+        egui::ComboBox::from_id_salt(("parent", &page.id))
+            .width(ui.available_width())
+            .selected_text(above.map_or(none, |parent| parent.title.as_str()))
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(above.is_none(), none).clicked() {
+                    chosen = Some(String::new());
+                }
+                for other in project.pages.iter().filter(|other| other.id != page.id) {
+                    let on = other.id == page.parent;
+                    if ui.selectable_label(on, other.title.as_str()).clicked() {
+                        chosen = Some(other.id.clone());
+                    }
+                }
+            });
+        if let Some(parent) = chosen.filter(|parent| *parent != page.parent) {
+            actions.push(Action::Apply(Op::UpdatePage {
+                id: page.id.clone(),
+                patch: Map::from_iter([("parent".to_string(), json!(parent))]),
+            }));
+        }
+        hint(
+            ui,
+            "A page under another takes its address after it, and its breadcrumbs pass through it.",
+        );
+        ui.add_space(4.0);
         let mut in_menu = page.in_menu();
         if ui
             .checkbox(

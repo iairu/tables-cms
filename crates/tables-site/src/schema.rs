@@ -146,6 +146,12 @@ fn columns() -> Field {
     )
 }
 
+/// Whether the section shows the way back to the home page.
+fn breadcrumbs() -> Field {
+    flag("breadcrumbs", "Show breadcrumbs")
+        .hint("The way back: Home, the pages this one sits under, and this page.")
+}
+
 /// A section kind as the editor sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KindSchema {
@@ -156,7 +162,33 @@ pub struct KindSchema {
     /// The content a newly added section starts with, so it is visible in
     /// the preview straight away.
     pub starter: Map<String, Value>,
+    /// How many times the kind is used across the sites this software was
+    /// shaped by. The editor offers the most used kinds first.
+    pub uses: u16,
 }
+
+/// Uses of each kind on strukshow.com, lubastrukova.sk and iairu.com,
+/// counted once per page layout.
+const USES: &[(&str, u16)] = &[
+    ("Split", 6),
+    ("Cards", 6),
+    ("Gallery", 3),
+    ("TitleSlide", 2),
+    ("RichText", 2),
+    ("Contact", 2),
+    ("Video", 2),
+    ("Doc", 2),
+    ("Links", 1),
+    ("Cta", 1),
+    ("Quote", 1),
+    ("Ranking", 1),
+    ("References", 1),
+    ("Reviews", 1),
+    ("Slideshow", 1),
+    ("Facts", 1),
+    ("Finder", 1),
+    ("SiteMap", 1),
+];
 
 fn kind(
     kind: &'static str,
@@ -166,17 +198,29 @@ fn kind(
     starter: Value,
 ) -> KindSchema {
     let starter = starter.as_object().cloned().unwrap_or_default();
+    let uses = USES
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map_or(0, |(_, uses)| *uses);
     KindSchema {
         kind,
         label,
         description,
         fields,
         starter,
+        uses,
     }
 }
 
-/// The schema of every section kind, in the order the editor offers them.
+/// The schema of every section kind, in the order the editor offers them:
+/// the most used first.
 pub fn schemas() -> Vec<KindSchema> {
+    let mut all = written();
+    all.sort_by_key(|schema| std::cmp::Reverse(schema.uses));
+    all
+}
+
+fn written() -> Vec<KindSchema> {
     vec![
         kind(
             "TitleSlide",
@@ -204,6 +248,7 @@ pub fn schemas() -> Vec<KindSchema> {
                 color("backgroundColor", "Background colour"),
                 media("backgroundTexture", "Background texture"),
                 number("minimalHeight", "Minimum height (% of the screen)"),
+                breadcrumbs(),
                 tone(),
             ],
             json!({"heading": "New heading", "text": "<p>A sentence that says what this page is about.</p>"}),
@@ -243,6 +288,7 @@ pub fn schemas() -> Vec<KindSchema> {
                         ("wide", "Wide"),
                     ],
                 ),
+                breadcrumbs(),
                 tone(),
             ],
             json!({"heading": "About us", "text": "<p>Say who you are and what you do.</p>"}),
@@ -364,6 +410,100 @@ pub fn schemas() -> Vec<KindSchema> {
             ],
             json!({"heading": "Ready when you are", "buttons": [
                 {"title": "Get in touch", "link": "#", "showAsButton": true}]}),
+        ),
+        kind(
+            "Facts",
+            "Tag columns",
+            "Columns of facts about what the page shows, each a label with tags under it.",
+            vec![
+                rich("heading", "Heading"),
+                list(
+                    "columns",
+                    "Columns",
+                    vec![
+                        text("label", "Label"),
+                        text("tags", "Tags").hint("Separated by commas."),
+                        field("link", "Tags link to", FieldType::Url).hint(
+                            "The address of a page with a filtered gallery. Each tag then opens it with that tag chosen.",
+                        ),
+                        flag("asText", "Show as plain text"),
+                    ],
+                ),
+                tone(),
+            ],
+            json!({"columns": [
+                {"label": "Fields", "tags": "Software, Hardware"},
+                {"label": "Tools", "tags": "Rust, Blender"},
+                {"label": "Year", "tags": "2026", "asText": true}
+            ]}),
+        ),
+        kind(
+            "Finder",
+            "Filtered gallery",
+            "Cards with a sidebar that searches them and filters them by tag.",
+            vec![
+                rich("heading", "Heading"),
+                rich("text", "Text"),
+                list(
+                    "items",
+                    "Cards",
+                    vec![
+                        rich("heading", "Heading"),
+                        rich("text", "Text"),
+                        text("tags", "Tags").hint("Separated by commas. The sidebar filters by these."),
+                        media("image", "Picture"),
+                        text("alt", "Alternative text"),
+                        field("link", "Link", FieldType::Url),
+                    ],
+                ),
+                list(
+                    "groups",
+                    "Filter groups",
+                    vec![
+                        text("label", "Label"),
+                        text("tags", "Tags in this group").hint("Separated by commas, in the order to show them."),
+                        text("hint", "Hint"),
+                    ],
+                )
+                .hint("Tags that are in no group are listed together after the groups."),
+                text("searchHint", "Words shown in the empty search box"),
+                columns(),
+                tone(),
+            ],
+            json!({"heading": "Projects",
+                   "items": [
+                       {"heading": "First project", "text": "<p>What it is.</p>", "tags": "Software, Web"},
+                       {"heading": "Second project", "text": "<p>What it is.</p>", "tags": "Hardware"},
+                       {"heading": "Third project", "text": "<p>What it is.</p>", "tags": "Software, Hardware"}
+                   ],
+                   "groups": [{"label": "Field", "tags": "Software, Hardware"}]}),
+        ),
+        kind(
+            "Doc",
+            "Documentation",
+            "A long text written in Markdown, with a list of its headings beside it.",
+            vec![
+                field("markdown", "Text (Markdown)", FieldType::Code)
+                    .hint("Headings written with ## and ### appear in the list beside the text."),
+                flag("hideContents", "Hide the list of headings"),
+                flag("sidebar", "List the neighbouring pages on the left")
+                    .hint("The pages that sit under the same page as this one."),
+                flag("pager", "Links to the previous and next page"),
+                breadcrumbs(),
+                tone(),
+            ],
+            json!({"markdown": "# A guide\n\nWhat this page explains.\n\n## First step\n\nText of the first step.\n\n## Second step\n\nText of the second step.\n"}),
+        ),
+        kind(
+            "SiteMap",
+            "Site map",
+            "Every page of the site as a list of links, kept up to date by itself.",
+            vec![
+                rich("heading", "Heading"),
+                flag("includeBlog", "List the blog articles too"),
+                tone(),
+            ],
+            json!({"heading": "Site map", "includeBlog": true}),
         ),
         kind(
             "Image",
@@ -612,6 +752,16 @@ mod tests {
     }
 
     #[test]
+    fn the_most_used_kinds_come_first() {
+        let all = schemas();
+        assert!(all.windows(2).all(|pair| pair[0].uses >= pair[1].uses));
+        assert_eq!(all[0].kind, "Split");
+        for (name, _) in USES {
+            assert!(KINDS.contains(name), "{name} is not a kind");
+        }
+    }
+
+    #[test]
     fn fields_are_well_formed() {
         fn check(fields: &[Field], path: &str) {
             let mut keys = BTreeSet::new();
@@ -654,6 +804,7 @@ mod tests {
     fn schemas_serialise_for_the_editor() {
         let value = serde_json::to_value(schema_of("Video").unwrap()).unwrap();
         assert_eq!(value["label"], "Video");
+        assert_eq!(value["uses"], 2);
         assert_eq!(value["fields"][0]["type"], "url");
         assert_eq!(
             value["fields"][3]["options"][1],

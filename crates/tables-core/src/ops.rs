@@ -229,6 +229,22 @@ fn apply_in_place(project: &mut Project, op: Op) -> Result<Applied> {
             page.slug = unique_page_slug(project, &slug, Some(&id));
             page.groups
                 .retain(|group| project.page_groups.iter().any(|g| &g.id == group));
+            // A page sits under another page only when that keeps the tree a
+            // tree: the parent exists and is not the page itself or below it.
+            let mut above = page.parent.clone();
+            let mut steps = 0;
+            while !above.is_empty() {
+                steps += 1;
+                match project.page(&above) {
+                    Some(parent) if parent.id != id && steps <= project.pages.len() => {
+                        above = parent.parent.clone();
+                    }
+                    _ => {
+                        page.parent.clear();
+                        break;
+                    }
+                }
+            }
             page.updated_at = now;
             let label = format!("Changed page {}", page.title);
             project.pages[position] = page;
@@ -267,6 +283,11 @@ fn apply_in_place(project: &mut Project, op: Op) -> Result<Applied> {
             let page = project.pages.remove(position);
             for group in &mut project.page_groups {
                 group.pages.retain(|page_id| page_id != &id);
+            }
+            for child in &mut project.pages {
+                if child.parent == id {
+                    child.parent = page.parent.clone();
+                }
             }
             Ok(Applied::new(
                 TargetKind::Page,
@@ -872,6 +893,45 @@ mod tests {
             "deleted pages leave their groups"
         );
         assert!(apply(&mut project, Op::DeletePage { id: about }).is_err());
+    }
+
+    #[test]
+    fn pages_nest_without_loops() {
+        let mut project = project();
+        let first = project.pages[0].id.clone();
+        let mut second = Page::new("Projects", "projects");
+        let mut third = Page::new("One", "one");
+        second.parent = first.clone();
+        third.parent = second.id.clone();
+        let (second_id, third_id) = (second.id.clone(), third.id.clone());
+        project.pages.push(second);
+        project.pages.push(third);
+
+        let set = |project: &mut Project, id: &str, parent: &str| {
+            apply(
+                project,
+                Op::UpdatePage {
+                    id: id.to_string(),
+                    patch: map(json!({"parent": parent})),
+                },
+            )
+            .unwrap();
+        };
+        set(&mut project, &first, &third_id);
+        assert_eq!(project.page(&first).unwrap().parent, "", "no loops");
+        set(&mut project, &first, &first);
+        assert_eq!(project.page(&first).unwrap().parent, "", "not under itself");
+        set(&mut project, &third_id, "missing");
+        assert_eq!(project.page(&third_id).unwrap().parent, "");
+        set(&mut project, &third_id, &second_id);
+        assert_eq!(project.page(&third_id).unwrap().parent, second_id);
+
+        apply(&mut project, Op::DeletePage { id: second_id }).unwrap();
+        assert_eq!(
+            project.page(&third_id).unwrap().parent,
+            first,
+            "children move up when their parent goes"
+        );
     }
 
     #[test]

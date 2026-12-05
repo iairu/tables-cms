@@ -72,6 +72,8 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     /// Select this section of the first page (counted from 1).
     pub select: Option<usize>,
+    /// The address (slug) of the page to open on.
+    pub page: Option<String>,
     pub device: Option<Device>,
     pub view: Option<View>,
     /// Do not read or write the list of recent projects.
@@ -118,6 +120,17 @@ impl App {
             }
             if let Some(view) = options.view {
                 editor.view = view;
+            }
+            if let Some(slug) = &options.page {
+                let found = editor
+                    .snap
+                    .project
+                    .pages
+                    .iter()
+                    .find(|page| &page.slug == slug);
+                if let Some(page) = found {
+                    editor.page = Some(page.id.clone());
+                }
             }
             if let Some(number) = options.select {
                 editor.selected = editor
@@ -682,7 +695,10 @@ fn pages_list(
         } else {
             ""
         };
-        let response = row(ui, page.title_in(&editor.lang), note, open);
+        // Pages under other pages are set in, a step per level.
+        let depth = tables_site::routes::ancestors(&editor.snap.project, page).len();
+        let title = format!("{}{}", "    ".repeat(depth), page.title_in(&editor.lang));
+        let response = row(ui, &title, note, open);
         if response.clicked() {
             actions.push(Action::SelectPage(page.id.clone()));
             actions.push(Action::Select(None));
@@ -784,7 +800,21 @@ fn kinds_list(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
         .as_ref()
         .and_then(|id| sections.iter().position(|section| &section.id == id))
         .map(|position| position + 1);
-    for kind in schema::schemas() {
+    // The most used kinds first: uses across the sites this software was
+    // shaped by, plus the uses in the open site.
+    let mut kinds = schema::schemas();
+    let uses = |kind: &str| {
+        editor
+            .snap
+            .project
+            .pages
+            .iter()
+            .flat_map(|page| page.sections.iter())
+            .filter(|section| section.kind == kind)
+            .count()
+    };
+    kinds.sort_by_cached_key(|kind| std::cmp::Reverse(usize::from(kind.uses) + uses(kind.kind)));
+    for kind in kinds {
         let response = row(ui, kind.label, "", false).on_hover_text(kind.description);
         if response.clicked() {
             actions.push(canvas::add_section(

@@ -18,8 +18,8 @@ pub mod slug;
 pub use error::{Error, Result};
 pub use history::History;
 pub use model::{
-    BlogArticle, Language, Page, PageGroup, PageTranslation, Project, Section, Seo, Settings,
-    Theme, Upload,
+    BlogArticle, Footer, FooterColumn, FooterLink, Language, Page, PageGroup, PageTranslation,
+    Project, Section, Seo, Settings, Theme, Upload,
 };
 pub use ops::{apply, Applied, Op, TargetKind};
 pub use project_file::{ProjectFile, PROJECT_EXTENSION};

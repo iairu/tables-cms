@@ -96,8 +96,68 @@ pub fn page_path(project: &Project, page: &Page, lang: &str) -> String {
     if home_page(project).is_some_and(|home| home.id == page.id) {
         format!("{prefix}/")
     } else {
-        format!("{prefix}/{}/", page.slug)
+        let mut path = String::new();
+        for above in ancestors(project, page) {
+            path.push_str(&above.slug);
+            path.push('/');
+        }
+        format!("{prefix}/{path}{}/", page.slug)
     }
+}
+
+/// The pages a page sits under, the outermost first. The home page is never
+/// one of them: it is the start of every trail already.
+pub fn ancestors<'a>(project: &'a Project, page: &Page) -> Vec<&'a Page> {
+    let home = home_page(project).map(|home| home.id.as_str());
+    let mut trail: Vec<&Page> = Vec::new();
+    let mut above = page.parent.as_str();
+    while let Some(parent) = project.page(above).filter(|_| !above.is_empty()) {
+        if parent.id == page.id
+            || trail.iter().any(|seen| seen.id == parent.id)
+            || parent.slug.is_empty()
+            || parent.slug == "blog"
+        {
+            break;
+        }
+        if Some(parent.id.as_str()) != home {
+            trail.push(parent);
+        }
+        above = parent.parent.as_str();
+    }
+    trail.reverse();
+    trail
+}
+
+/// The way from the home page to a route: label and address of each step,
+/// the route itself last. Empty for the home page and the not-found page.
+pub fn crumbs(project: &Project, route: &Route, lang: &str) -> Vec<(String, String)> {
+    use crate::i18n::{t, Phrase};
+    let home = (t(Phrase::Home, lang).to_string(), home_path(project, lang));
+    let mut trail = vec![home];
+    match &route.kind {
+        RouteKind::Page(page) => {
+            if home_page(project).is_some_and(|home| home.id == page.id) {
+                return Vec::new();
+            }
+            for above in ancestors(project, page) {
+                trail.push((
+                    above.title_in(lang).to_string(),
+                    page_path(project, above, lang),
+                ));
+            }
+            trail.push((page.title_in(lang).to_string(), route.path.clone()));
+        }
+        RouteKind::BlogIndex => trail.push((t(Phrase::Blog, lang).to_string(), route.path.clone())),
+        RouteKind::Article(article) => {
+            trail.push((t(Phrase::Blog, lang).to_string(), blog_path(project, lang)));
+            trail.push((
+                article.text_in(lang, "title", &article.title).to_string(),
+                route.path.clone(),
+            ));
+        }
+        RouteKind::NotFound => return Vec::new(),
+    }
+    trail
 }
 
 /// The address of the blog index in a language.

@@ -20,6 +20,11 @@ pub struct PageState {
     pub h1_used: bool,
     /// Whether an image has been written; the first one loads eagerly.
     pub image_used: bool,
+    /// The way from the home page to this one: label and address of each
+    /// step. Sections that show breadcrumbs draw it.
+    pub crumbs: Vec<(String, String)>,
+    /// The page being rendered, when it is a page.
+    pub page_id: String,
 }
 
 /// The section kinds this generator renders.
@@ -44,6 +49,10 @@ pub const KINDS: &[&str] = &[
     "Contact",
     "Links",
     "Cta",
+    "Facts",
+    "Finder",
+    "Doc",
+    "SiteMap",
 ];
 
 /// Renders the sections of a page, top to bottom.
@@ -57,7 +66,7 @@ pub fn render_sections(ctx: &Context, sections: &[Section], state: &mut PageStat
 
 fn render_section(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
     match section.kind.as_str() {
-        "TitleSlide" => title_slide(section, state),
+        "TitleSlide" => title_slide(ctx, section, state),
         "Slide" => slide(section, state),
         "Boxes" => boxes(section, state),
         "Infobar" => infobar(section, state),
@@ -70,13 +79,17 @@ fn render_section(ctx: &Context, section: &Section, state: &mut PageState) -> Ma
         "RichText" => rich_text(section, state),
         "Image" => image(section, state),
         "Html" => html! { (PreEscaped(section.text("html"))) },
-        "Split" => split(section, state),
+        "Split" => split(ctx, section, state),
         "Cards" => cards(section, state),
         "Quote" => quote(section),
         "Gallery" => gallery(ctx, section, state),
         "Contact" => contact(section, state),
         "Links" => links(section),
         "Cta" => cta(section, state),
+        "Facts" => facts(section, state),
+        "Finder" => finder(ctx, section, state),
+        "Doc" => doc(ctx, section, state),
+        "SiteMap" => site_map(ctx, section, state),
         other => {
             if ctx.mode == Mode::Preview {
                 html! { section.unknown-section { p { "Unknown section type: " (other) } } }
@@ -202,7 +215,7 @@ fn buttons(list: &[Value], button_class: &str, link_class: &str) -> Markup {
     }
 }
 
-fn title_slide(section: &Section, state: &mut PageState) -> Markup {
+fn title_slide(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
     let align = match section.text("alignment") {
         "center" => "center",
         "right" => "right",
@@ -248,6 +261,7 @@ fn title_slide(section: &Section, state: &mut PageState) -> Markup {
                 }
             }
             div class=(format!("content {align}")) {
+                (crumbs(ctx, section, state))
                 @if !section.text("heading").is_empty() {
                     @let class = if section.text("headingSize") == "big" { "big" } else { "" };
                     (heading(state, class, section.text("heading")))
@@ -638,7 +652,7 @@ fn image(section: &Section, state: &mut PageState) -> Markup {
 }
 
 /// A picture beside text: an introduction, a product, a way to get in touch.
-fn split(section: &Section, state: &mut PageState) -> Markup {
+fn split(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
     let image = section.text("image");
     let flip = section.text("imageSide") == "left";
     let shape = match section.text("imageShape") {
@@ -652,6 +666,7 @@ fn split(section: &Section, state: &mut PageState) -> Markup {
         section class=(band(class, section)) {
             div.wrap.split-grid {
                 div.split-text {
+                    (crumbs(ctx, section, state))
                     @if !section.text("eyebrow").is_empty() {
                         p.eyebrow { (section.text("eyebrow")) }
                     }
@@ -877,6 +892,407 @@ fn cta(section: &Section, state: &mut PageState) -> Markup {
     }
 }
 
+// Navigation pieces: the way back, tag columns, a filtered gallery, a
+// documentation page and a list of every page.
+
+/// The trail from the home page to this one, when the section asks for it.
+fn crumbs(ctx: &Context, section: &Section, state: &PageState) -> Markup {
+    let show = section.flag("breadcrumbs") && state.crumbs.len() > 1;
+    let last = state.crumbs.len().saturating_sub(1);
+    html! {
+        @if show {
+            nav.crumbs aria-label=(t(Phrase::Breadcrumbs, ctx.lang)) {
+                ol {
+                    @for (index, (label, path)) in state.crumbs.iter().enumerate() {
+                        li {
+                            @if index == last {
+                                span aria-current="page" { (label) }
+                            } @else {
+                                a href=(path) { (label) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Tags written as one line: separated by commas or line breaks.
+pub fn tag_list(text: &str) -> Vec<&str> {
+    text.split([',', '\n'])
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .collect()
+}
+
+/// A value inside a query string.
+fn query_value(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn facts(section: &Section, state: &mut PageState) -> Markup {
+    let columns = section.list("columns");
+    html! {
+        @if !columns.is_empty() {
+            section class=(band("facts", section)) {
+                div.wrap {
+                    @if !section.text("heading").is_empty() {
+                        (heading(state, "", section.text("heading")))
+                    }
+                    dl.fact-grid {
+                        @for column in columns {
+                            div {
+                                dt { (s(column, "label")) }
+                                @if b(column, "asText") {
+                                    dd.fact-text { (s(column, "tags")) }
+                                } @else {
+                                    dd.tag-row {
+                                        @let link = s(column, "link");
+                                        @for tag in tag_list(s(column, "tags")) {
+                                            @if link.is_empty() {
+                                                span.tag { (tag) }
+                                            } @else {
+                                                @let join = if link.contains('?') { '&' } else { '?' };
+                                                a.tag href=(format!("{link}{join}tag={}", query_value(tag))) { (tag) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One filter group of a gallery: its label, its hint, and its tags with the
+/// number of cards that carry each.
+pub type FinderGroup = (String, String, Vec<(String, usize)>);
+
+/// The filter groups of a gallery: the ones the author named, then one more
+/// for the tags that are in none of them. Each tag comes with the number of
+/// items that carry it.
+pub fn finder_groups(ctx_lang: &str, section: &Section) -> Vec<FinderGroup> {
+    let items = section.list("items");
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for item in items {
+        let mut seen: Vec<&str> = Vec::new();
+        for tag in tag_list(s(item, "tags")) {
+            if seen.contains(&tag) {
+                continue;
+            }
+            seen.push(tag);
+            match counts.iter_mut().find(|(name, _)| name == tag) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((tag.to_string(), 1)),
+            }
+        }
+    }
+    let mut placed: Vec<String> = Vec::new();
+    let mut groups = Vec::new();
+    for group in section.list("groups") {
+        let tags: Vec<(String, usize)> = tag_list(s(group, "tags"))
+            .into_iter()
+            .filter_map(|tag| counts.iter().find(|(name, _)| name == tag).cloned())
+            .collect();
+        placed.extend(tags.iter().map(|(name, _)| name.clone()));
+        if !tags.is_empty() {
+            groups.push((
+                s(group, "label").to_string(),
+                s(group, "hint").to_string(),
+                tags,
+            ));
+        }
+    }
+    let mut rest: Vec<(String, usize)> = counts
+        .into_iter()
+        .filter(|(name, _)| !placed.contains(name))
+        .collect();
+    rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    if !rest.is_empty() {
+        let label = if groups.is_empty() {
+            Phrase::Filters
+        } else {
+            Phrase::Other
+        };
+        groups.push((t(label, ctx_lang).to_string(), String::new(), rest));
+    }
+    groups
+}
+
+fn finder(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
+    let items = section.list("items");
+    let columns = match section.text("columns") {
+        "2" => "cols-2",
+        "4" => "cols-4",
+        _ => "cols-3",
+    };
+    let groups = finder_groups(ctx.lang, section);
+    let search = t(Phrase::Search, ctx.lang);
+    html! {
+        section class=(band("finder", section)) data-finder {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "", section.text("heading")))
+                }
+                @if !section.text("text").is_empty() {
+                    div.intro { (PreEscaped(section.text("text"))) }
+                }
+                div.finder-grid {
+                    form.finder-panel aria-label=(t(Phrase::Filters, ctx.lang)) onsubmit="return false" {
+                        label.finder-label for=(format!("q-{}", section.id)) { (search) }
+                        input type="search" id=(format!("q-{}", section.id)) autocomplete="off"
+                            placeholder=[some(section.text("searchHint"))] data-q;
+                        @for (label, hint, tags) in &groups {
+                            fieldset {
+                                legend.finder-label { (label) }
+                                @if !hint.is_empty() {
+                                    p.hint { (hint) }
+                                }
+                                div.chips {
+                                    @for (tag, count) in tags {
+                                        label.chip {
+                                            input type="checkbox" name="tag" value=(tag);
+                                            span { (tag) }
+                                            i { (count) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        button.btn.small type="button" data-clear { (t(Phrase::ClearAll, ctx.lang)) }
+                    }
+                    div.finder-results {
+                        p.finder-status role="status" aria-live="polite" data-status
+                            data-label=(t(Phrase::Shown, ctx.lang)) {
+                            (items.len())
+                        }
+                        ul class=(format!("card-grid {columns}")) data-list {
+                            @for item in items {
+                                @let tags = tag_list(s(item, "tags"));
+                                @let words = format!("{} {} {}", plain_text(s(item, "heading")),
+                                    plain_text(s(item, "text")), tags.join(" ")).to_lowercase();
+                                li.card data-tags=(tags.join("|")) data-text=(words) {
+                                    @if !s(item, "image").is_empty() {
+                                        (img(state, s(item, "image"), s(item, "alt"), "", ""))
+                                    }
+                                    div.card-body {
+                                        @if !s(item, "heading").is_empty() {
+                                            h3 {
+                                                @if s(item, "link").is_empty() {
+                                                    (PreEscaped(s(item, "heading")))
+                                                } @else {
+                                                    a.card-link href=(s(item, "link")) { (PreEscaped(s(item, "heading"))) }
+                                                }
+                                            }
+                                        }
+                                        @if !s(item, "text").is_empty() {
+                                            div.text { (PreEscaped(s(item, "text"))) }
+                                        }
+                                        @if !tags.is_empty() {
+                                            p.tag-row {
+                                                @for tag in &tags { span.tag { (tag) } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        p.finder-empty data-empty hidden { (t(Phrase::NothingFound, ctx.lang)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pages beside the current one: those under the same parent, in the
+/// order of the project. Empty when the page has no parent.
+fn siblings<'a>(
+    ctx: &Context<'a>,
+    state: &PageState,
+) -> (Option<&'a tables_core::Page>, Vec<&'a tables_core::Page>) {
+    let project = ctx.project;
+    let Some(page) = project.page(&state.page_id) else {
+        return (None, Vec::new());
+    };
+    let Some(parent) = project
+        .page(&page.parent)
+        .filter(|_| !page.parent.is_empty())
+    else {
+        return (None, Vec::new());
+    };
+    let pages = project
+        .pages
+        .iter()
+        .filter(|other| other.parent == parent.id && !other.slug.is_empty())
+        .collect();
+    (Some(parent), pages)
+}
+
+fn doc(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
+    let (body, headings) =
+        crate::blog::markdown_with_headings(section.text("markdown"), state.h1_used);
+    if headings.iter().any(|heading| heading.level == 1) {
+        state.h1_used = true;
+    }
+    let contents: Vec<&crate::blog::DocHeading> = headings
+        .iter()
+        .filter(|heading| (2..=3).contains(&heading.level) && !section.flag("hideContents"))
+        .collect();
+    let top = contents
+        .iter()
+        .map(|heading| heading.level)
+        .min()
+        .unwrap_or(2);
+    let (parent, beside) = siblings(ctx, state);
+    let side = section.flag("sidebar") && beside.len() > 1;
+    let position = beside.iter().position(|page| page.id == state.page_id);
+    let pager = section.flag("pager") && position.is_some();
+    let previous = position
+        .and_then(|at| at.checked_sub(1))
+        .map(|at| beside[at]);
+    let next = position.and_then(|at| beside.get(at + 1).copied());
+    let path = |page: &tables_core::Page| crate::routes::page_path(ctx.project, page, ctx.lang);
+    let mut class = String::from("wrap doc-layout");
+    if !side {
+        class.push_str(" no-side");
+    }
+    if contents.is_empty() {
+        class.push_str(" no-toc");
+    }
+    html! {
+        section class=(band("doc", section)) {
+            div class=(class) {
+                @if side {
+                    details.doc-side open {
+                        summary { (parent.map(|page| page.title_in(ctx.lang)).unwrap_or_default()) }
+                        nav aria-label=(t(Phrase::Pages, ctx.lang)) {
+                            ul {
+                                @for page in &beside {
+                                    li {
+                                        a href=(path(page)) aria-current=[(page.id == state.page_id).then_some("page")] {
+                                            (page.title_in(ctx.lang))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                article.doc-content {
+                    (crumbs(ctx, section, state))
+                    div.doc-body { (PreEscaped(body)) }
+                    @if pager && (previous.is_some() || next.is_some()) {
+                        nav.doc-pager aria-label=(t(Phrase::Pages, ctx.lang)) {
+                            @if let Some(page) = previous {
+                                a.prev href=(path(page)) rel="prev" {
+                                    span.dir { (t(Phrase::Previous, ctx.lang)) }
+                                    span.name { (page.title_in(ctx.lang)) }
+                                }
+                            } @else { span {} }
+                            @if let Some(page) = next {
+                                a.next href=(path(page)) rel="next" {
+                                    span.dir { (t(Phrase::Next, ctx.lang)) }
+                                    span.name { (page.title_in(ctx.lang)) }
+                                }
+                            }
+                        }
+                    }
+                }
+                @if !contents.is_empty() {
+                    details.doc-toc open {
+                        summary { (t(Phrase::OnThisPage, ctx.lang)) }
+                        nav aria-label=(t(Phrase::OnThisPage, ctx.lang)) {
+                            ul {
+                                @for heading in &contents {
+                                    li data-depth=(heading.level - top) {
+                                        a href=(format!("#{}", heading.id)) { (heading.text) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn page_tree(ctx: &Context, parent: &str, depth: usize) -> Markup {
+    let project = ctx.project;
+    let pages: Vec<&tables_core::Page> = project
+        .pages
+        .iter()
+        .filter(|page| !page.slug.is_empty() && page.slug != "blog")
+        .filter(|page| {
+            if parent.is_empty() {
+                page.parent.is_empty() || project.page(&page.parent).is_none()
+            } else {
+                page.parent == parent
+            }
+        })
+        .collect();
+    html! {
+        @if !pages.is_empty() && depth < 6 {
+            ul {
+                @for page in pages {
+                    li {
+                        a href=(crate::routes::page_path(project, page, ctx.lang)) { (page.title_in(ctx.lang)) }
+                        (page_tree(ctx, &page.id, depth + 1))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn site_map(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
+    let project = ctx.project;
+    let blog = section.flag("includeBlog") && crate::routes::blog_enabled(project, ctx.mode);
+    html! {
+        section class=(band("site-map", section)) {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "", section.text("heading")))
+                }
+                div.site-map-columns {
+                    nav aria-label=(t(Phrase::Pages, ctx.lang)) {
+                        h3 { (t(Phrase::Pages, ctx.lang)) }
+                        (page_tree(ctx, "", 0))
+                    }
+                    @if blog {
+                        nav aria-label=(t(Phrase::Blog, ctx.lang)) {
+                            h3 { a href=(crate::routes::blog_path(project, ctx.lang)) { (t(Phrase::Blog, ctx.lang)) } }
+                            ul {
+                                @for article in crate::routes::visible_articles(project, ctx.mode) {
+                                    li {
+                                        a href=(crate::routes::article_path(project, article, ctx.lang)) {
+                                            (article.text_in(ctx.lang, "title", &article.title))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The readable text of a section, used when a page has no description of its
 /// own.
 pub fn section_text(section: &Section) -> String {
@@ -894,7 +1310,18 @@ pub fn section_text(section: &Section) -> String {
             parts.push(text);
         }
     }
-    for item in section.list("boxes").iter().chain(section.list("cards")) {
+    if section.kind == "Doc" {
+        let text = plain_text(&crate::blog::markdown(section.text("markdown")));
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    for item in section
+        .list("boxes")
+        .iter()
+        .chain(section.list("cards"))
+        .chain(section.list("items"))
+    {
         for key in ["heading", "text"] {
             let text = plain_text(s(item, key));
             if !text.is_empty() {
@@ -931,6 +1358,13 @@ pub fn images_without_alt(section: &Section) -> Vec<String> {
             for image in section.list("images") {
                 if s(image, "alt").trim().is_empty() && !s(image, "src").is_empty() {
                     missing.push(s(image, "src").to_string());
+                }
+            }
+        }
+        "Finder" => {
+            for item in section.list("items") {
+                if s(item, "alt").trim().is_empty() && !s(item, "image").is_empty() {
+                    missing.push(s(item, "image").to_string());
                 }
             }
         }
