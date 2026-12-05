@@ -38,7 +38,17 @@ Under the header is a menu: File, Edit, View, Site, Settings and Help. Settings 
 
 Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar above the header shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
 
-Still to come: a Windows installer.
+## Installing
+
+Every build on `main` makes installers: an `.msi` for Windows, and a `.deb` and an `.AppImage` for Linux. They are artifacts of the [TABLES CMS workflow](https://github.com/iairu/tables-cms/actions/workflows/tables-cms.yml) run, and a tag `v<version>` publishes them as a GitHub release. The installer adds TABLES CMS to the Start menu with its icon and opens `.cms` project files in the editor.
+
+To make an installer yourself, from the root of the repository:
+
+```
+cargo install cargo-packager --locked --version 0.11.8
+cargo build --release -p tables-app
+cargo packager --release -p tables-app        # into target/installers
+```
 
 ## Other commands
 
