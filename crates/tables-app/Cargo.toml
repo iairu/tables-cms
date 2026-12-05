@@ -36,3 +36,20 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# Installers (msi on Windows, deb and AppImage on Linux), from the root of the
+# workspace: `cargo build --release -p tables-app && cargo packager --release -p tables-app`.
+[package.metadata.packager]
+product-name = "TABLES CMS"
+identifier = "com.iairu.tables-cms"
+category = "DeveloperTool"
+publisher = "TABLES Team"
+homepage = "https://github.com/iairu/tables-cms"
+description = "A visual editor for static websites, with SEO built in and publishing to Vercel."
+# An msi takes numbers only, so the installer leaves the "-alpha" out.
+version = "2.0.0"
+out-dir = "../../target/installers"
+icons = ["packaging/icons/32x32.png", "packaging/icons/128x128.png", "packaging/icons/256x256.png", "assets/tables-cms.ico"]
+license-file = "../../LICENSE"
+# Double-clicking a project file opens it in the editor.
+file-associations = [{ extensions = ["cms"], description = "TABLES CMS project", mime-type = "application/x-tables-cms" }]

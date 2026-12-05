@@ -1,8 +1,10 @@
 name: TABLES CMS
 
-# Formatting, lint, tests and release builds of the Rust workspace.
+# Formatting, lint, tests, release builds and installers (msi for Windows,
+# deb and AppImage for Linux) of the Rust workspace.
 #
-# A tag "v<version>" also publishes the built binaries as a GitHub release.
+# A tag "v<version>" also publishes the installers and the built binaries as
+# a GitHub release.
 # Nothing is published on an ordinary push.
 
 on:
@@ -164,10 +166,77 @@ jobs:
           if-no-files-found: error
           path: dist
 
+  package:
+    name: Installer (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows msi
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: wix
+          - name: Linux deb and AppImage
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            formats: appimage,deb
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            /crates/
+            /Cargo.toml
+            /Cargo.lock
+            /rustfmt.toml
+            /LICENSE
+          sparse-checkout-cone-mode: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          key: package-${{ matrix.target }}
+      - name: Install Linux packaging libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfuse2 file
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p tables-app
+      - name: Package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # cargo-packager caches its AppRun launcher as rwxr--r--, and
+            # appimagetool refuses a launcher other users cannot execute.
+            # A first pass fetches the launcher; widen it, then pack for real.
+            cargo packager --release --target ${{ matrix.target }} -p tables-app --formats appimage || true
+            chmod 755 "$HOME"/.cache/.cargo-packager/AppImage/AppRun-*
+          fi
+          cargo packager --release --target ${{ matrix.target }} -p tables-app --formats ${{ matrix.formats }}
+      - name: List the installers
+        run: ls -l target/installers
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/installers/*.msi
+            target/installers/*.deb
+            target/installers/*.AppImage
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: [test, build, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -181,6 +250,7 @@ jobs:
           for dir in artifacts/tables-*; do
             (cd "$dir" && zip -r "../../release/$(basename "$dir").zip" .)
           done
+          cp artifacts/installer-*/* release/
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -188,4 +258,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" release/*
           --repo "$GITHUB_REPOSITORY"
           --title "TABLES CMS ${GITHUB_REF_NAME#v}"
-          --notes "Binaries for Linux and Windows."
+          --notes "Installers for Windows (msi) and Linux (deb, AppImage), and the plain binaries of both."
