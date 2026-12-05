@@ -76,3 +76,5 @@ package-lock.json
 main-site/.cache/
 main-site/public/
 main-site/node_modules/
+# Rust
+/target/
