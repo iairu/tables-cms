@@ -279,6 +279,14 @@ impl Form<'_> {
                     }
                 }
                 FieldType::Select => {
+                    // Sections from before tones existed say "dark" with a
+                    // switch; the choice shows it and replaces it.
+                    let is_tone = field.key == "tone" && matches!(path, FieldPath::Top(_));
+                    let text = if is_tone {
+                        tables_site::sections::tone(self.section)
+                    } else {
+                        text
+                    };
                     let shown = field
                         .options
                         .iter()
@@ -293,7 +301,12 @@ impl Form<'_> {
                                 if ui.selectable_label(text == *option, *name).clicked()
                                     && text != *option
                                 {
-                                    self.set(&path, Value::String((*option).to_string()));
+                                    let mut fields = path.patch(self.section, json!(*option));
+                                    if is_tone {
+                                        fields.insert("darkTheme".into(), Value::Null);
+                                    }
+                                    let op = self.update(fields);
+                                    self.actions.push(Action::Apply(op));
                                 }
                             }
                         });

@@ -1,6 +1,6 @@
 //! The page shell: head, header with the menu, footer.
 
-use maud::{html, Markup, DOCTYPE};
+use maud::{html, Markup, PreEscaped, DOCTYPE};
 use tables_core::{Page, PageGroup};
 
 use crate::i18n::{t, Phrase};
@@ -28,6 +28,9 @@ pub fn document(ctx: &Context, route: &Route, meta: &Meta, body: Markup) -> Stri
                     link rel="icon" href=(favicon);
                 }
                 link rel="stylesheet" href="/assets/site.css";
+                @if let Some(css) = theme_css(&settings.theme) {
+                    style { (PreEscaped(css)) }
+                }
                 script src="/assets/site.js" defer {}
                 @if ctx.mode == Mode::Preview {
                     script src=(crate::PREVIEW_JS_PATH) defer {}
@@ -207,4 +210,17 @@ pub fn not_found(ctx: &Context) -> Markup {
             }
         }
     }
+}
+
+/// The site's branding as overrides of the stylesheet's custom properties.
+pub fn theme_css(theme: &tables_core::Theme) -> Option<String> {
+    let mut rules: Vec<String> = theme
+        .properties()
+        .into_iter()
+        .map(|(name, value)| format!("{name}:{}", crate::sections::css_value(value)))
+        .collect();
+    if let Ok(radius) = theme.radius.trim().trim_end_matches("px").parse::<u16>() {
+        rules.push(format!("--radius:{radius}px"));
+    }
+    (!rules.is_empty()).then(|| format!(":root{{{}}}", rules.join(";")))
 }

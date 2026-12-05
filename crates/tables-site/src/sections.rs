@@ -37,6 +37,13 @@ pub const KINDS: &[&str] = &[
     "RichText",
     "Image",
     "Html",
+    "Split",
+    "Cards",
+    "Quote",
+    "Gallery",
+    "Contact",
+    "Links",
+    "Cta",
 ];
 
 /// Renders the sections of a page, top to bottom.
@@ -63,6 +70,13 @@ fn render_section(ctx: &Context, section: &Section, state: &mut PageState) -> Ma
         "RichText" => rich_text(section, state),
         "Image" => image(section, state),
         "Html" => html! { (PreEscaped(section.text("html"))) },
+        "Split" => split(section, state),
+        "Cards" => cards(section, state),
+        "Quote" => quote(section),
+        "Gallery" => gallery(ctx, section, state),
+        "Contact" => contact(section, state),
+        "Links" => links(section),
+        "Cta" => cta(section, state),
         other => {
             if ctx.mode == Mode::Preview {
                 html! { section.unknown-section { p { "Unknown section type: " (other) } } }
@@ -93,8 +107,30 @@ fn n(value: Option<&Value>) -> Option<f64> {
     .filter(|number: &f64| number.is_finite())
 }
 
-fn is_dark(section: &Section) -> bool {
-    section.flag("darkTheme") || section.flag("darkMode")
+/// The tone of a section: `light`, `soft`, `dark`, `accent`, or nothing for
+/// the page's own colours. Sections from before tones existed carry a dark
+/// switch instead.
+pub fn tone(section: &Section) -> &'static str {
+    match section.text("tone") {
+        "light" => "light",
+        "soft" => "soft",
+        "dark" => "dark",
+        "accent" => "accent",
+        _ if section.flag("darkTheme") || section.flag("darkMode") => "dark",
+        _ => "",
+    }
+}
+
+/// The classes of a section: its own and the one of its tone.
+fn band(class: &str, section: &Section) -> String {
+    let tone = match tone(section) {
+        "light" => " tone-light",
+        "soft" => " tone-soft",
+        "dark" => " dark",
+        "accent" => " tone-accent",
+        _ => "",
+    };
+    format!("{}{tone}", class.trim())
 }
 
 /// A CSS `url()` for a background image, safe inside a style attribute.
@@ -108,7 +144,7 @@ fn css_url(url: &str) -> String {
 
 /// A CSS colour as the author wrote it, minus anything that could end the
 /// declaration.
-fn css_value(value: &str) -> String {
+pub(crate) fn css_value(value: &str) -> String {
     value
         .chars()
         .filter(|c| !matches!(c, ';' | '{' | '}' | '"' | '\\' | '<' | '>'))
@@ -167,7 +203,6 @@ fn buttons(list: &[Value], button_class: &str, link_class: &str) -> Markup {
 }
 
 fn title_slide(section: &Section, state: &mut PageState) -> Markup {
-    let dark = is_dark(section);
     let align = match section.text("alignment") {
         "center" => "center",
         "right" => "right",
@@ -196,7 +231,7 @@ fn title_slide(section: &Section, state: &mut PageState) -> Markup {
     let alt = plain_text(section.text("heading"));
     let fit = if cover { "pic-img cover" } else { "pic-img" };
     html! {
-        section.title-slide.dark[dark] style=[some(&style)] {
+        section class=(band("title-slide", section)) style=[some(&style)] {
             @if !image.is_empty() || !mobile_image.is_empty() || !video.is_empty() {
                 div.pic.cover[cover || !video.is_empty()] {
                     @if !image.is_empty() {
@@ -306,7 +341,7 @@ fn boxes(section: &Section, state: &mut PageState) -> Markup {
     let list = section.list("boxes");
     let style = background_style(section);
     html! {
-        section.boxes.dark[is_dark(section)] style=[some(&style)] {
+        section class=(band("boxes", section)) style=[some(&style)] {
             @if !list.is_empty() {
                 div.wrapper {
                     @for item in list {
@@ -343,7 +378,7 @@ fn boxes(section: &Section, state: &mut PageState) -> Markup {
 
 fn infobar(section: &Section, state: &mut PageState) -> Markup {
     html! {
-        section.infobar.dark[is_dark(section)] {
+        section class=(band("infobar", section)) {
             @if !section.text("logo").is_empty() {
                 (img(state, section.text("logo"), "", "logo", ""))
             } @else if !section.text("alternativeIcon").is_empty() {
@@ -463,7 +498,7 @@ fn ranking(section: &Section) -> Markup {
     let ranks = section.list("ranks");
     let style = background_style(section);
     html! {
-        section.ranking.dark[is_dark(section)] style=[some(&style)] {
+        section class=(band("ranking", section)) style=[some(&style)] {
             @if !ranks.is_empty() {
                 ul.content {
                     @for rank in ranks {
@@ -492,7 +527,7 @@ fn references(section: &Section) -> Markup {
         }
     };
     html! {
-        section.references.dark[is_dark(section)] {
+        section class=(band("references", section)) {
             @if !images.is_empty() {
                 div.track {
                     div.set { @for image in images { (one(image, false)) } }
@@ -515,7 +550,7 @@ fn carousel_buttons(ctx: &Context, count: usize) -> Markup {
 fn reviews(ctx: &Context, section: &Section) -> Markup {
     let list = section.list("reviews");
     html! {
-        section.reviews.carousel.dark[is_dark(section)] aria-roledescription="carousel" {
+        section class=(band("reviews carousel", section)) aria-roledescription="carousel" {
             div.carousel-track tabindex="0" {
                 @for review in list {
                     figure.carousel-item {
@@ -575,7 +610,7 @@ fn slideshow(ctx: &Context, section: &Section, state: &mut PageState) -> Markup 
 
 fn rich_text(section: &Section, state: &mut PageState) -> Markup {
     html! {
-        section.rich-text.dark[is_dark(section)] {
+        section class=(band("rich-text", section)) {
             div.prose {
                 @if !section.text("heading").is_empty() {
                     (heading(state, "", section.text("heading")))
@@ -590,13 +625,253 @@ fn image(section: &Section, state: &mut PageState) -> Markup {
     let src = section.text("src");
     html! {
         @if !src.is_empty() {
-            section.image {
+            section class=(band("image", section)) {
                 figure {
                     (img(state, src, section.text("alt"), "", ""))
                     @if !section.text("caption").is_empty() {
                         figcaption { (PreEscaped(section.text("caption"))) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A picture beside text: an introduction, a product, a way to get in touch.
+fn split(section: &Section, state: &mut PageState) -> Markup {
+    let image = section.text("image");
+    let flip = section.text("imageSide") == "left";
+    let shape = match section.text("imageShape") {
+        "square" => "square",
+        "portrait" => "portrait",
+        "wide" => "wide",
+        _ => "",
+    };
+    let class = if flip { "split flip" } else { "split" };
+    html! {
+        section class=(band(class, section)) {
+            div.wrap.split-grid {
+                div.split-text {
+                    @if !section.text("eyebrow").is_empty() {
+                        p.eyebrow { (section.text("eyebrow")) }
+                    }
+                    @if !section.text("heading").is_empty() {
+                        (heading(state, "", section.text("heading")))
+                    }
+                    @if !section.text("text").is_empty() {
+                        div.text { (PreEscaped(section.text("text"))) }
+                    }
+                    (buttons(section.list("buttons"), "btn", "link"))
+                    @if !section.text("note").is_empty() {
+                        div.note { (PreEscaped(section.text("note"))) }
+                    }
+                }
+                @if !image.is_empty() {
+                    div class=(format!("split-picture {shape}").trim_end()) {
+                        (img(state, image, section.text("alt"), "", ""))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A grid of cards, each with a picture, a heading, text and a link.
+fn cards(section: &Section, state: &mut PageState) -> Markup {
+    let items = section.list("cards");
+    let columns = match section.text("columns") {
+        "2" => "cols-2",
+        "4" => "cols-4",
+        _ => "cols-3",
+    };
+    html! {
+        section class=(band("cards", section)) {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "center", section.text("heading")))
+                }
+                @if !section.text("text").is_empty() {
+                    div.intro { (PreEscaped(section.text("text"))) }
+                }
+                @if !items.is_empty() {
+                    ul class=(format!("card-grid {columns}")) {
+                        @for item in items {
+                            li.card {
+                                @if !s(item, "image").is_empty() {
+                                    (img(state, s(item, "image"), s(item, "alt"), "", ""))
+                                }
+                                div.card-body {
+                                    @if !s(item, "heading").is_empty() {
+                                        h3 {
+                                            @if s(item, "link").is_empty() {
+                                                (PreEscaped(s(item, "heading")))
+                                            } @else {
+                                                a.card-link href=(s(item, "link")) {
+                                                    (PreEscaped(s(item, "heading")))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    @if !s(item, "text").is_empty() {
+                                        div.text { (PreEscaped(s(item, "text"))) }
+                                    }
+                                    @if !s(item, "meta").is_empty() {
+                                        p.meta { (s(item, "meta")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (buttons(section.list("buttons"), "btn", "link"))
+            }
+        }
+    }
+}
+
+/// One sentence, large.
+fn quote(section: &Section) -> Markup {
+    html! {
+        @if !section.text("text").is_empty() {
+            section class=(band("quote", section)) {
+                figure.wrap {
+                    blockquote { (PreEscaped(section.text("text"))) }
+                    @if !section.text("author").is_empty() {
+                        figcaption { (section.text("author")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pictures in a grid, or in a row that scrolls sideways.
+fn gallery(ctx: &Context, section: &Section, state: &mut PageState) -> Markup {
+    let images: Vec<&Value> = section
+        .list("images")
+        .iter()
+        .filter(|image| !s(image, "src").is_empty())
+        .collect();
+    let columns = match section.text("columns") {
+        "2" => "cols-2",
+        "4" => "cols-4",
+        _ => "cols-3",
+    };
+    let figure = |image: &Value, state: &mut PageState| {
+        html! {
+            (img(state, s(image, "src"), s(image, "alt"), "", ""))
+            @if !s(image, "caption").is_empty() {
+                figcaption { (s(image, "caption")) }
+            }
+        }
+    };
+    html! {
+        section class=(band("gallery", section)) {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "center", section.text("heading")))
+                }
+                @if section.text("layout") == "carousel" {
+                    div.carousel.gallery-row aria-roledescription="carousel" {
+                        div.carousel-track tabindex="0" {
+                            @for image in &images {
+                                figure.carousel-item { (figure(image, state)) }
+                            }
+                        }
+                        (carousel_buttons(ctx, images.len()))
+                    }
+                } @else if !images.is_empty() {
+                    ul class=(format!("gallery-grid {columns}")) {
+                        @for image in &images {
+                            li { figure { (figure(image, state)) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How to get in touch: a few words, a button, and the addresses.
+fn contact(section: &Section, state: &mut PageState) -> Markup {
+    let items = section.list("items");
+    html! {
+        section class=(band("contact", section)) {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "", section.text("heading")))
+                }
+                @if !section.text("text").is_empty() {
+                    div.lede { (PreEscaped(section.text("text"))) }
+                }
+                (buttons(section.list("buttons"), "btn", "link"))
+                @if !items.is_empty() {
+                    ul.contact-list {
+                        @for item in items {
+                            li {
+                                @if !s(item, "label").is_empty() {
+                                    span.contact-label { (s(item, "label")) }
+                                }
+                                @if s(item, "link").is_empty() {
+                                    span.contact-value { (s(item, "value")) }
+                                } @else {
+                                    a.contact-value href=(s(item, "link")) { (s(item, "value")) }
+                                    @if !s(item, "action").is_empty() {
+                                        a.contact-action href=(s(item, "link")) { (s(item, "action")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A row of links to other places: media, profiles, shops.
+fn links(section: &Section) -> Markup {
+    let items = section.list("links");
+    let title = section.text("heading");
+    html! {
+        @if !items.is_empty() {
+            nav class=(band("links", section)) aria-label=[some(title)] {
+                div.wrap {
+                    @if !title.is_empty() {
+                        p.links-title { (title) }
+                    }
+                    ul {
+                        @for item in items {
+                            @let popup = b(item, "openAsPopup");
+                            li {
+                                a href=(s(item, "link")) target=[popup.then_some("_blank")]
+                                    rel=[popup.then_some("noopener")] {
+                                    @if !s(item, "icon").is_empty() {
+                                        img.ico src=(s(item, "icon")) alt="" loading="lazy" decoding="async";
+                                    }
+                                    span { (s(item, "label")) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A heading, a line of text and a button, centred.
+fn cta(section: &Section, state: &mut PageState) -> Markup {
+    html! {
+        section class=(band("cta", section)) {
+            div.wrap {
+                @if !section.text("heading").is_empty() {
+                    (heading(state, "", section.text("heading")))
+                }
+                @if !section.text("text").is_empty() {
+                    div.text { (PreEscaped(section.text("text"))) }
+                }
+                (buttons(section.list("buttons"), "btn", "link"))
             }
         }
     }
@@ -619,7 +894,7 @@ pub fn section_text(section: &Section) -> String {
             parts.push(text);
         }
     }
-    for item in section.list("boxes") {
+    for item in section.list("boxes").iter().chain(section.list("cards")) {
         for key in ["heading", "text"] {
             let text = plain_text(s(item, key));
             if !text.is_empty() {
@@ -648,6 +923,16 @@ pub fn images_without_alt(section: &Section) -> Vec<String> {
         }
         "Image" if section.text("alt").trim().is_empty() && !section.text("src").is_empty() => {
             missing.push(section.text("src").to_string());
+        }
+        "Split" if section.text("alt").trim().is_empty() && !section.text("image").is_empty() => {
+            missing.push(section.text("image").to_string());
+        }
+        "Gallery" => {
+            for image in section.list("images") {
+                if s(image, "alt").trim().is_empty() && !s(image, "src").is_empty() {
+                    missing.push(s(image, "src").to_string());
+                }
+            }
         }
         _ => {}
     }

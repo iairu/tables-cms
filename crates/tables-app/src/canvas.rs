@@ -112,28 +112,57 @@ struct Ink {
     button: Color32,
     button_text: Color32,
     border: Color32,
+    bg: Color32,
+    /// The background of cards standing on `bg`.
+    card: Color32,
+}
+
+/// The colours of a tone: the page's own for `""`, or `soft`, `light`,
+/// `dark`, `accent`.
+fn ink_for(tone: &str) -> Ink {
+    let pal = site::pal();
+    let on = |bg: Color32, text: Color32| Ink {
+        bg,
+        text,
+        muted: theme::mix(text, bg, 0.3),
+        link: text,
+        button: pal.accent,
+        button_text: pal.accent_text,
+        border: theme::mix(bg, text, 0.2),
+        card: theme::mix(bg, text, 0.07),
+    };
+    match tone {
+        "light" => Ink {
+            link: pal.accent,
+            ..on(pal.light_bg, pal.light_text)
+        },
+        "dark" => on(pal.dark_bg, pal.dark_text),
+        "accent" => Ink {
+            button: pal.accent_text,
+            button_text: pal.accent,
+            ..on(pal.accent, pal.accent_text)
+        },
+        soft => Ink {
+            bg: if soft == "soft" { pal.surface } else { pal.bg },
+            text: pal.text,
+            muted: pal.muted,
+            link: pal.accent,
+            button: pal.accent,
+            button_text: pal.accent_text,
+            border: pal.border,
+            card: if soft == "soft" { pal.bg } else { pal.surface },
+        },
+    }
 }
 
 fn ink(dark: bool) -> Ink {
-    if dark {
-        Ink {
-            text: site::DARK_TEXT,
-            muted: Color32::from_gray(0xb0),
-            link: site::DARK_TEXT,
-            button: site::DARK_TEXT,
-            button_text: site::DARK_BG,
-            border: site::DARK_BORDER,
-        }
-    } else {
-        Ink {
-            text: site::TEXT,
-            muted: site::MUTED,
-            link: site::ACCENT,
-            button: site::ACCENT,
-            button_text: Color32::WHITE,
-            border: site::BORDER,
-        }
-    }
+    ink_for(if dark { "dark" } else { "" })
+}
+
+/// The colours of a section, and whether it sets a tone at all.
+fn tone_ink(section: &Section) -> (Ink, bool) {
+    let tone = tables_site::sections::tone(section);
+    (ink_for(tone), !tone.is_empty())
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -565,7 +594,7 @@ impl<'a> Canvas<'a> {
         }
         ui.add_space(self.rem(1.25));
         let (pad_x, pad_y) = (self.rem(1.4), self.rem(0.7));
-        let radius = self.px(4.0);
+        let radius = self.px(site::pal().radius);
         aligned_row(ui, list, align, self.rem(0.75), |ui| {
             for (index, item) in items.iter().enumerate() {
                 let path = FieldPath::item(list, index, "title");
@@ -692,6 +721,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws the page into the space `ui` has, scrolling as needed.
     pub fn show(&mut self, ui: &mut Ui) {
+        site::set(theme::SitePal::of(&self.project.settings.theme));
         let (screen_width, _) = self.device.screen();
         let margin = 24.0;
         let available = ui.available_width();
@@ -736,7 +766,7 @@ impl<'a> Canvas<'a> {
                 let bottom = page.min_rect().bottom();
                 let rect = Rect::from_min_max(pos2(left, top), pos2(left + page_width, bottom));
                 ui.painter()
-                    .set(backdrop, Shape::rect_filled(rect, 0.0, site::BG));
+                    .set(backdrop, Shape::rect_filled(rect, 0.0, site::bg()));
                 ui.painter().rect_stroke(
                     rect,
                     0.0,
@@ -753,7 +783,7 @@ impl<'a> Canvas<'a> {
         let settings = &self.project.settings;
         let dark = settings.header_dark_theme;
         let colours = ink(dark);
-        let fill = if dark { site::DARK_BG } else { site::BG };
+        let fill = colours.bg;
         let height = self.px(60.0);
         let small = self.small();
         let band = Band {
@@ -772,7 +802,11 @@ impl<'a> Canvas<'a> {
                 if settings.site_logo.is_empty() || this.uri(&settings.site_logo).is_none() {
                     ui.label(
                         egui::RichText::new(name)
-                            .font(theme::site_font(this.rem(1.5), false))
+                            .font(theme::site_font(
+                                this.rem(1.5),
+                                false,
+                                site::pal().heading_serif,
+                            ))
                             .color(colours.text),
                     );
                 } else {
@@ -785,7 +819,11 @@ impl<'a> Canvas<'a> {
                     if small {
                         ui.label(
                             egui::RichText::new("Menu")
-                                .font(theme::site_font(this.rem(0.875), false))
+                                .font(theme::site_font(
+                                    this.rem(0.875),
+                                    false,
+                                    site::pal().body_serif,
+                                ))
                                 .color(colours.text),
                         );
                         return;
@@ -823,7 +861,7 @@ impl<'a> Canvas<'a> {
     fn footer(&mut self, ui: &mut Ui) {
         let band = Band {
             salt: "footer",
-            fill: site::BG,
+            fill: site::bg(),
             picture: None,
             min_height: 0.0,
             pad: vec2(self.px(20.0), self.rem(2.0)),
@@ -831,14 +869,14 @@ impl<'a> Canvas<'a> {
         };
         let rect = self.band(ui, band, |this, ui| {
             let name = tables_site::seo::site_name(this.project);
-            let style = Style::new(this.rem(0.875), site::MUTED);
+            let style = Style::new(this.rem(0.875), site::muted());
             let job = rich::layout_plain(&format!("© {name}"), &style, ui.available_width());
             let galley = ui.painter().layout_job(job);
             let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(rect.min, galley, site::MUTED);
+            ui.painter().galley(rect.min, galley, site::muted());
         });
         ui.painter()
-            .hline(rect.x_range(), rect.top(), Stroke::new(1.0, site::BORDER));
+            .hline(rect.x_range(), rect.top(), Stroke::new(1.0, site::border()));
     }
 
     /// One section with its outline and, when selected, its toolbar.
@@ -1023,7 +1061,7 @@ impl<'a> Canvas<'a> {
         child.scope(|ui| {
             // The menu button stands on the page, so it is drawn light.
             let visuals = ui.visuals_mut();
-            visuals.override_text_color = Some(site::TEXT);
+            visuals.override_text_color = Some(site::text());
             for state in [
                 &mut visuals.widgets.inactive,
                 &mut visuals.widgets.hovered,
@@ -1033,7 +1071,7 @@ impl<'a> Canvas<'a> {
                 state.weak_bg_fill = Color32::TRANSPARENT;
                 state.bg_fill = Color32::TRANSPARENT;
                 state.bg_stroke = Stroke::NONE;
-                state.fg_stroke = Stroke::new(1.0, site::TEXT);
+                state.fg_stroke = Stroke::new(1.0, site::text());
             }
             let label = if count == 0 {
                 "This page is empty. Add its first section"
@@ -1062,6 +1100,13 @@ impl<'a> Canvas<'a> {
             "RichText" => self.rich_text(ui, section),
             "Image" => self.image(ui, section),
             "Html" => self.html(ui, section),
+            "Split" => self.split(ui, section),
+            "Cards" => self.cards(ui, section),
+            "Quote" => self.quote(ui, section),
+            "Gallery" => self.gallery(ui, section),
+            "Contact" => self.contact(ui, section),
+            "Links" => self.links(ui, section),
+            "Cta" => self.cta(ui, section),
             _ => self.note(
                 ui,
                 &format!(
@@ -1088,7 +1133,7 @@ impl<'a> Canvas<'a> {
         ];
         ui.painter().extend(Shape::dashed_line(
             &corners,
-            Stroke::new(1.0, site::BORDER),
+            Stroke::new(1.0, site::border()),
             5.0,
             4.0,
         ));
@@ -1097,22 +1142,21 @@ impl<'a> Canvas<'a> {
             egui::Align2::CENTER_CENTER,
             text,
             body(self.px(14.0).max(11.0)),
-            site::MUTED,
+            site::muted(),
         );
     }
 
     fn title_slide(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, toned) = tone_ink(section);
         let align = match section.text("alignment") {
             "center" => Align::Center,
             "right" => Align::Max,
             _ => Align::Min,
         };
-        let fill = theme::parse_color(section.text("backgroundColor")).unwrap_or(if dark {
-            site::DARK_BG
+        let fill = theme::parse_color(section.text("backgroundColor")).unwrap_or(if toned {
+            colours.bg
         } else {
-            site::SURFACE
+            site::surface()
         });
         let mobile = section.text("mobileBackgroundImage");
         let src = if self.small() && !mobile.is_empty() {
@@ -1175,7 +1219,7 @@ impl<'a> Canvas<'a> {
         let larger = section.flag("largerSlide");
         let small = self.small();
         let mut sides = vec![
-            ("left", "Left", site::SURFACE),
+            ("left", "Left", site::surface()),
             ("right", "Right", Color32::WHITE),
         ];
         if small {
@@ -1203,7 +1247,7 @@ impl<'a> Canvas<'a> {
             let dark = section.flag(&key("DarkTheme"));
             let colours = ink(dark);
             let fill = theme::parse_color(section.text(&key("BackgroundColor")))
-                .unwrap_or(if dark { site::DARK_BG } else { *default_fill });
+                .unwrap_or(if dark { site::dark_bg() } else { *default_fill });
             let fit = if section.flag(&format!("fit{capital}Background")) {
                 Fit::Contain
             } else {
@@ -1275,12 +1319,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn boxes(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, _toned) = tone_ink(section);
         let items = section.list("boxes");
         let band = Band {
             salt: "boxes",
-            fill: if dark { site::DARK_BG } else { site::BG },
+            fill: colours.bg,
             picture: Some(Picture {
                 src: section.text("backgroundImage"),
                 fit: Fit::Cover,
@@ -1306,7 +1349,7 @@ impl<'a> Canvas<'a> {
                 (((space.width() + gap) / (widest + gap)).floor() as usize).clamp(1, items.len());
             let width = widest.min((space.width() - gap * (per_row as f32 - 1.0)) / per_row as f32);
             let pad = this.px(15.0);
-            let box_fill = if dark { site::DARK_BG } else { site::BG };
+            let box_fill = colours.bg;
             let mut top = space.top();
             for (row_index, row) in items.chunks(per_row).enumerate() {
                 // Boxes in a row are spread evenly, as `space-evenly` does.
@@ -1389,11 +1432,10 @@ impl<'a> Canvas<'a> {
     }
 
     fn infobar(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, toned) = tone_ink(section);
         let band = Band {
             salt: "infobar",
-            fill: if dark { site::DARK_BG } else { site::SURFACE },
+            fill: if toned { colours.bg } else { site::surface() },
             picture: None,
             min_height: 0.0,
             pad: vec2(self.px(20.0), self.rem(1.0)),
@@ -1440,7 +1482,11 @@ impl<'a> Canvas<'a> {
         let title = section.text("videoTitle");
         let band = Band {
             salt: "video",
-            fill: if embedded { site::BG } else { site::DARK_BG },
+            fill: if embedded {
+                site::bg()
+            } else {
+                site::dark_bg()
+            },
             picture: None,
             min_height: 0.0,
             pad: if embedded {
@@ -1500,16 +1546,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn ranking(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, toned) = tone_ink(section);
         let items = section.list("ranks");
         let band = Band {
             salt: "ranking",
-            fill: if dark {
-                site::DARK_BG
-            } else {
-                Color32::from_rgb(0xe5, 0xe7, 0xeb)
-            },
+            fill: if toned { colours.bg } else { site::surface() },
             picture: Some(Picture {
                 src: section.text("backgroundImage"),
                 fit: Fit::Cover,
@@ -1575,15 +1616,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn references(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
+        let (colours, toned) = tone_ink(section);
         let items = section.list("images");
         let band = Band {
             salt: "references",
-            fill: if dark {
-                Color32::from_gray(0x31)
-            } else {
-                Color32::from_rgb(0xd1, 0xd5, 0xdb)
-            },
+            fill: if toned { colours.bg } else { site::surface() },
             picture: None,
             min_height: 0.0,
             pad: vec2(0.0, self.rem(1.5)),
@@ -1627,7 +1664,7 @@ impl<'a> Canvas<'a> {
             ui.add_space(self.rem(1.0));
             aligned_row(ui, "pager", Align::Center, self.rem(0.75), |ui| {
                 ui.visuals_mut().override_text_color = Some(colour);
-                let font = theme::site_font(self.rem(0.875), false);
+                let font = theme::site_font(self.rem(0.875), false, site::pal().body_serif);
                 let link = |ui: &mut Ui, text: &str| {
                     ui.add(
                         egui::Button::new(
@@ -1655,12 +1692,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn reviews(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, _toned) = tone_ink(section);
         let items = section.list("reviews");
         let band = Band {
             salt: "reviews",
-            fill: if dark { site::DARK_BG } else { site::BG },
+            fill: colours.bg,
             picture: None,
             min_height: 0.0,
             pad: vec2(
@@ -1727,7 +1763,7 @@ impl<'a> Canvas<'a> {
             .map_or("", |item| item_text(item, "backgroundImage"));
         let band = Band {
             salt: "slideshow",
-            fill: site::DARK_BG,
+            fill: site::dark_bg(),
             picture: Some(Picture {
                 src,
                 fit: Fit::Cover,
@@ -1763,11 +1799,10 @@ impl<'a> Canvas<'a> {
     }
 
     fn rich_text(&mut self, ui: &mut Ui, section: &Section) {
-        let dark = section.flag("darkTheme");
-        let colours = ink(dark);
+        let (colours, _toned) = tone_ink(section);
         let band = Band {
             salt: "prose",
-            fill: if dark { site::DARK_BG } else { site::BG },
+            fill: colours.bg,
             picture: None,
             min_height: 0.0,
             pad: vec2(self.px(20.0), self.rem(3.0)),
@@ -1794,9 +1829,10 @@ impl<'a> Canvas<'a> {
 
     fn image(&mut self, ui: &mut Ui, section: &Section) {
         let src = section.text("src");
+        let (colours, _) = tone_ink(section);
         let band = Band {
             salt: "image",
-            fill: site::BG,
+            fill: colours.bg,
             picture: None,
             min_height: 0.0,
             pad: vec2(self.px(20.0), self.rem(2.0)),
@@ -1810,7 +1846,7 @@ impl<'a> Canvas<'a> {
                 this.picture(ui, src, max, Align::Center);
             }
             ui.add_space(this.rem(0.5));
-            let caption = Style::new(this.rem(0.875), site::MUTED).align(Align::Center);
+            let caption = Style::new(this.rem(0.875), colours.muted).align(Align::Center);
             this.text(
                 ui,
                 section,
@@ -1819,28 +1855,564 @@ impl<'a> Canvas<'a> {
         });
     }
 
+    /// The band most of the newer kinds stand in.
+    fn wide_band<'s>(&self, salt: &'s str, fill: Color32) -> Band<'s> {
+        Band {
+            salt,
+            fill,
+            picture: None,
+            min_height: 0.0,
+            pad: vec2(self.px(20.0), self.fluid(3.0, 7.0, 6.0)),
+            max_width: self.px(1160.0),
+        }
+    }
+
+    /// A heading centred over a band's content.
+    fn centred_heading(&mut self, ui: &mut Ui, section: &Section, colours: Ink) {
+        let heading = Style::new(self.heading_size(), colours.text)
+            .heading()
+            .align(Align::Center)
+            .link(colours.link);
+        let had = !section.text("heading").is_empty();
+        self.text(
+            ui,
+            section,
+            Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+        );
+        if had || self.is_selected(section) {
+            ui.add_space(self.fluid(1.5, 4.0, 3.0));
+        }
+    }
+
+    /// Width over height of an image, when it is loaded.
+    fn ratio(&self, ui: &Ui, src: &str) -> Option<f32> {
+        let size = self.texture(ui, src)?.size;
+        (size.x > 0.0 && size.y > 0.0).then(|| size.x / size.y)
+    }
+
+    fn split(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let band = self.wide_band("split", colours.bg);
+        self.band(ui, band, |this, ui| {
+            let image = section.text("image");
+            let small = this.small();
+            let space = ui.available_rect_before_wrap();
+            let gap = this.fluid(2.0, 6.0, 5.5);
+            let column = if small {
+                space.width()
+            } else {
+                (space.width() - gap) / 2.0
+            };
+            let picture_height = if image.is_empty() {
+                0.0
+            } else {
+                let ratio = match section.text("imageShape") {
+                    "square" => 1.0,
+                    "portrait" => 0.8,
+                    "wide" => 1.6,
+                    _ => this.ratio(ui, image).unwrap_or(4.0 / 3.0),
+                };
+                column / ratio
+            };
+            let flip = section.text("imageSide") == "left";
+            let id = ui.scope_id().with("split-text");
+            let text_height: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
+            // On small screens the picture comes first, then the text.
+            let (picture_at, text_at) = if small {
+                let below = if image.is_empty() {
+                    0.0
+                } else {
+                    picture_height + gap * 0.6
+                };
+                (space.min, space.min + vec2(0.0, below))
+            } else {
+                let tallest = picture_height.max(text_height);
+                let (picture_x, text_x) = if flip {
+                    (space.left(), space.left() + column + gap)
+                } else {
+                    (space.left() + column + gap, space.left())
+                };
+                (
+                    pos2(picture_x, space.top() + (tallest - picture_height) / 2.0),
+                    pos2(text_x, space.top() + (tallest - text_height) / 2.0),
+                )
+            };
+            if !image.is_empty() {
+                let rect = Rect::from_min_size(picture_at, vec2(column, picture_height));
+                let shape = this.picture_shape(ui, image, rect, Fit::Cover, 1.0);
+                ui.painter().add(shape);
+            }
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("split-text")
+                    .max_rect(Rect::from_min_size(text_at, vec2(column, 1.0)))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            child.spacing_mut().item_spacing = Vec2::ZERO;
+            {
+                let ui = &mut child;
+                let mut eyebrow = Style::new(this.rem(0.8125), colours.button).bold().upper();
+                eyebrow.line_height = 1.3;
+                if !section.text("eyebrow").is_empty() {
+                    this.text(ui, section, Text::plain(FieldPath::top("eyebrow"), eyebrow));
+                    ui.add_space(this.rem(0.5));
+                }
+                let heading = Style::new(this.heading_size(), colours.text)
+                    .heading()
+                    .link(colours.link);
+                this.text(
+                    ui,
+                    section,
+                    Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+                );
+                ui.add_space(heading.size * 0.5);
+                let text = Style::new(this.rem(1.0625), colours.text).link(colours.link);
+                this.text(
+                    ui,
+                    section,
+                    Text::html(FieldPath::top("text"), text).placeholder("Text"),
+                );
+                this.buttons(ui, section, "buttons", colours, Align::Min);
+                if !section.text("note").is_empty() {
+                    ui.add_space(this.rem(1.0));
+                    let note = Style::new(this.rem(0.875), colours.muted).link(colours.link);
+                    this.text(ui, section, Text::html(FieldPath::top("note"), note));
+                }
+            }
+            let now = child.min_rect().bottom() - text_at.y;
+            if (now - text_height).abs() > 0.5 {
+                ui.data_mut(|data| data.insert_temp(id, now));
+                ui.ctx().request_repaint();
+            }
+            let bottom = (text_at.y + now).max(picture_at.y + picture_height);
+            ui.allocate_rect(
+                Rect::from_min_max(space.min, pos2(space.right(), bottom)),
+                Sense::hover(),
+            );
+        });
+    }
+
+    /// How many columns a grid gets on the device being shown.
+    fn grid_columns(&self, section: &Section, count: usize) -> usize {
+        let wanted = match section.text("columns") {
+            "2" => 2,
+            "4" => 4,
+            _ => 3,
+        };
+        let width = self.device.screen().0;
+        let allowed = if width <= 600.0 {
+            1
+        } else if width <= 900.0 {
+            2
+        } else {
+            wanted
+        };
+        allowed.min(wanted).min(count.max(1))
+    }
+
+    fn cards(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let items = section.list("cards");
+        let band = self.wide_band("cards", colours.bg);
+        self.band(ui, band, |this, ui| {
+            this.centred_heading(ui, section, colours);
+            if !section.text("text").is_empty() {
+                let intro = Style::new(this.rem(1.0), colours.text)
+                    .align(Align::Center)
+                    .link(colours.link);
+                this.text(
+                    ui,
+                    section,
+                    Text::html(FieldPath::top("text"), intro).max_width(this.rem(46.0)),
+                );
+                ui.add_space(this.fluid(1.5, 4.0, 3.0));
+            }
+            if items.is_empty() {
+                this.note(ui, "No cards yet. Add one in the panel on the right.");
+                return;
+            }
+            let per_row = this.grid_columns(section, items.len());
+            let gap = this.px(24.0);
+            let space = ui.available_rect_before_wrap();
+            let width = (space.width() - gap * (per_row as f32 - 1.0)) / per_row as f32;
+            let pad = this.fluid(1.25, 3.0, 2.25);
+            let mut top = space.top();
+            for (row_index, row) in items.chunks(per_row).enumerate() {
+                let mut drawn = Vec::new();
+                for (column, item) in row.iter().enumerate() {
+                    let index = row_index * per_row + column;
+                    let left = space.left() + (width + gap) * column as f32;
+                    let salt = format!("card{index}");
+                    let band = Band {
+                        salt: &salt,
+                        fill: colours.card,
+                        picture: None,
+                        min_height: 0.0,
+                        pad: Vec2::ZERO,
+                        max_width: f32::INFINITY,
+                    };
+                    let x = Rangef::new(left, left + width);
+                    let pending = this.panel(ui, x, top, &band, |this, ui| {
+                        let path = |key: &str| FieldPath::item("cards", index, key);
+                        let image = item_text(item, "image");
+                        if !image.is_empty() {
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), ui.available_width() / 1.6),
+                                Sense::hover(),
+                            );
+                            let shape = this.picture_shape(ui, image, rect, Fit::Cover, 1.0);
+                            ui.painter().add(shape);
+                        }
+                        Frame::new().inner_margin(pad).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            let heading = Style::new(this.fluid(1.25, 2.2, 1.75), colours.text)
+                                .heading()
+                                .link(colours.link);
+                            this.text(
+                                ui,
+                                section,
+                                Text::html(path("heading"), heading).placeholder("Heading"),
+                            );
+                            ui.add_space(this.rem(0.75));
+                            let text = Style::new(this.rem(1.0), colours.muted).link(colours.link);
+                            this.text(
+                                ui,
+                                section,
+                                Text::html(path("text"), text).placeholder("Text"),
+                            );
+                            if !item_text(item, "meta").is_empty() {
+                                ui.add_space(this.rem(1.0));
+                                let line = ui.available_rect_before_wrap();
+                                ui.painter().hline(
+                                    line.x_range(),
+                                    line.top(),
+                                    Stroke::new(1.0, colours.border),
+                                );
+                                ui.add_space(this.rem(1.0));
+                                let meta = Style::new(this.rem(1.0), colours.text).bold();
+                                this.text(ui, section, Text::plain(path("meta"), meta));
+                            }
+                        });
+                    });
+                    drawn.push((pending, x));
+                }
+                let height = drawn
+                    .iter()
+                    .map(|(pending, _)| pending.content_height)
+                    .fold(0.0, f32::max);
+                for (mut pending, x) in drawn {
+                    // Cards keep their content at the top.
+                    pending.content_height = height;
+                    let rect = Rect::from_min_size(pos2(x.min, top), vec2(x.span(), height));
+                    this.finish(ui, pending, rect);
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, vec2(rect.width(), this.px(3.0).max(2.0))),
+                        0.0,
+                        colours.button,
+                    );
+                }
+                top += height + gap;
+            }
+            ui.allocate_rect(
+                Rect::from_min_max(space.min, pos2(space.right(), top - gap)),
+                Sense::hover(),
+            );
+            this.buttons(ui, section, "buttons", colours, Align::Center);
+        });
+    }
+
+    fn quote(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let band = self.wide_band("quote", colours.bg);
+        self.band(ui, band, |this, ui| {
+            let mut quote = Style::new(this.fluid(1.75, 4.5, 3.5), colours.text)
+                .heading()
+                .align(Align::Center)
+                .link(colours.link);
+            quote.bold = false;
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("text"), quote)
+                    .max_width(quote.size * 13.0)
+                    .placeholder("Quote"),
+            );
+            if !section.text("author").is_empty() {
+                ui.add_space(this.rem(1.25));
+                let author = Style::new(this.rem(1.0), colours.muted).align(Align::Center);
+                this.text(ui, section, Text::plain(FieldPath::top("author"), author));
+            }
+        });
+    }
+
+    fn gallery(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let items = section.list("images");
+        let band = self.wide_band("gallery", colours.bg);
+        self.band(ui, band, |this, ui| {
+            this.centred_heading(ui, section, colours);
+            if items.is_empty() {
+                this.note(ui, "No pictures yet. Add them in the panel on the right.");
+                return;
+            }
+            let gap = this.px(12.0);
+            let space = ui.available_rect_before_wrap();
+            if section.text("layout") == "carousel" {
+                // A row at one height; what does not fit scrolls on the site.
+                let height = (this.device.screen().0 * 0.42).clamp(220.0, 520.0) * this.zoom;
+                let mut left = space.left();
+                for item in items {
+                    let src = item_text(item, "src");
+                    let width = height * this.ratio(ui, src).unwrap_or(4.0 / 3.0);
+                    let rect = Rect::from_min_size(pos2(left, space.top()), vec2(width, height));
+                    let shape = this.picture_shape(ui, src, rect, Fit::Cover, 1.0);
+                    ui.painter().add(shape);
+                    left += width + gap;
+                    if left > space.right() {
+                        break;
+                    }
+                }
+                ui.allocate_rect(
+                    Rect::from_min_size(space.min, vec2(space.width(), height)),
+                    Sense::hover(),
+                );
+                return;
+            }
+            let per_row = this.grid_columns(section, items.len());
+            let width = (space.width() - gap * (per_row as f32 - 1.0)) / per_row as f32;
+            let mut top = space.top();
+            for (row_index, row) in items.chunks(per_row).enumerate() {
+                let mut tallest: f32 = 0.0;
+                for (column, item) in row.iter().enumerate() {
+                    let index = row_index * per_row + column;
+                    let left = space.left() + (width + gap) * column as f32;
+                    let rect = Rect::from_min_size(pos2(left, top), vec2(width, width * 0.75));
+                    let shape =
+                        this.picture_shape(ui, item_text(item, "src"), rect, Fit::Cover, 1.0);
+                    ui.painter().add(shape);
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt(("caption", index))
+                            .max_rect(Rect::from_min_size(
+                                pos2(left, rect.bottom() + this.rem(0.4)),
+                                vec2(width, 1.0),
+                            ))
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    let caption = Style::new(this.rem(0.875), colours.muted);
+                    this.text(
+                        &mut child,
+                        section,
+                        Text::plain(FieldPath::item("images", index, "caption"), caption),
+                    );
+                    tallest = tallest.max(child.min_rect().bottom().max(rect.bottom()) - top);
+                }
+                top += tallest + gap;
+            }
+            ui.allocate_rect(
+                Rect::from_min_max(space.min, pos2(space.right(), top - gap)),
+                Sense::hover(),
+            );
+        });
+    }
+
+    fn contact(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let items = section.list("items");
+        let band = self.wide_band("contact", colours.bg);
+        self.band(ui, band, |this, ui| {
+            let heading = Style::new(this.heading_size(), colours.text)
+                .heading()
+                .align(Align::Center)
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+            );
+            ui.add_space(heading.size * 0.4);
+            let lede = Style::new(this.rem(1.25), colours.text)
+                .align(Align::Center)
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("text"), lede)
+                    .max_width(this.rem(40.0))
+                    .placeholder("Text"),
+            );
+            this.buttons(ui, section, "buttons", colours, Align::Center);
+            if items.is_empty() {
+                return;
+            }
+            ui.add_space(this.fluid(2.0, 5.0, 4.0));
+            let per_row = if this.small() { 1 } else { items.len().min(2) };
+            let gap = this.px(32.0);
+            let full = ui.available_rect_before_wrap();
+            let total = full.width().min(this.px(900.0));
+            let left_edge = full.center().x - total / 2.0;
+            let width = (total - gap * (per_row as f32 - 1.0)) / per_row as f32;
+            let mut top = full.top();
+            for (row_index, row) in items.chunks(per_row).enumerate() {
+                let mut tallest: f32 = 0.0;
+                for (column, item) in row.iter().enumerate() {
+                    let index = row_index * per_row + column;
+                    let left = left_edge + (width + gap) * column as f32;
+                    ui.painter().hline(
+                        Rangef::new(left, left + width),
+                        top,
+                        Stroke::new(1.0, colours.border),
+                    );
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .id_salt(("contact", index))
+                            .max_rect(Rect::from_min_size(
+                                pos2(left, top + this.px(24.0)),
+                                vec2(width, 1.0),
+                            ))
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    child.spacing_mut().item_spacing = Vec2::ZERO;
+                    let path = |key: &str| FieldPath::item("items", index, key);
+                    let mut label = Style::new(this.rem(0.8125), colours.muted)
+                        .bold()
+                        .upper()
+                        .align(Align::Center);
+                    label.line_height = 1.4;
+                    this.text(&mut child, section, Text::plain(path("label"), label));
+                    child.add_space(this.px(6.0));
+                    let value = Style::new(this.fluid(1.375, 3.0, 2.25), colours.text)
+                        .heading()
+                        .align(Align::Center);
+                    this.text(
+                        &mut child,
+                        section,
+                        Text::plain(path("value"), value).placeholder("Address"),
+                    );
+                    if !item_text(item, "action").is_empty() {
+                        child.add_space(this.px(6.0));
+                        let action = Style::new(this.rem(1.0), colours.link)
+                            .bold()
+                            .align(Align::Center);
+                        this.text(&mut child, section, Text::plain(path("action"), action));
+                    }
+                    tallest = tallest.max(child.min_rect().bottom() + this.px(24.0) - top);
+                }
+                top += tallest;
+            }
+            ui.allocate_rect(
+                Rect::from_min_max(full.min, pos2(full.right(), top)),
+                Sense::hover(),
+            );
+        });
+    }
+
+    fn links(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let items = section.list("links");
+        let band = Band {
+            salt: "links",
+            fill: colours.bg,
+            picture: None,
+            min_height: 0.0,
+            pad: vec2(self.px(20.0), self.rem(1.25)),
+            max_width: self.px(1160.0),
+        };
+        let rect = self.band(ui, band, |this, ui| {
+            if items.is_empty() {
+                this.note(ui, "No links yet. Add them in the panel on the right.");
+                return;
+            }
+            let icon = this.px(22.0);
+            aligned_row(ui, "links", Align::Center, this.rem(2.0), |ui| {
+                if !section.text("heading").is_empty() {
+                    let mut title = Style::new(this.rem(0.8125), colours.muted).bold().upper();
+                    title.line_height = 1.4;
+                    this.text(
+                        ui,
+                        section,
+                        Text::plain(FieldPath::top("heading"), title).fit(),
+                    );
+                }
+                for (index, item) in items.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = this.rem(0.5);
+                        let src = item_text(item, "icon");
+                        if !src.is_empty() {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(icon, icon), Sense::hover());
+                            let shape = this.picture_shape(ui, src, rect, Fit::Contain, 1.0);
+                            ui.painter().add(shape);
+                        }
+                        let mut label = Style::new(this.rem(1.0), colours.text).bold();
+                        label.line_height = 1.4;
+                        this.text(
+                            ui,
+                            section,
+                            Text::plain(FieldPath::item("links", index, "label"), label)
+                                .fit()
+                                .placeholder("Label"),
+                        );
+                    });
+                }
+            });
+        });
+        for y in [rect.top(), rect.bottom()] {
+            ui.painter()
+                .hline(rect.x_range(), y, Stroke::new(1.0, colours.border));
+        }
+    }
+
+    fn cta(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let band = self.wide_band("cta", colours.bg);
+        self.band(ui, band, |this, ui| {
+            let heading = Style::new(this.heading_size(), colours.text)
+                .heading()
+                .align(Align::Center)
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+            );
+            if !section.text("text").is_empty() {
+                ui.add_space(heading.size * 0.4);
+            }
+            let text = Style::new(this.rem(1.125), colours.text)
+                .align(Align::Center)
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("text"), text).max_width(this.rem(40.0)),
+            );
+            this.buttons(ui, section, "buttons", colours, Align::Center);
+        });
+    }
+
     fn html(&mut self, ui: &mut Ui, section: &Section) {
         let band = Band {
             salt: "html",
-            fill: site::BG,
+            fill: site::bg(),
             picture: None,
             min_height: 0.0,
             pad: vec2(self.px(20.0), self.rem(1.5)),
             max_width: self.rem(46.0) - self.px(40.0),
         };
         self.band(ui, band, |this, ui| {
-            let tag = Style::new(this.rem(0.75), site::MUTED).upper();
+            let tag = Style::new(this.rem(0.75), site::muted()).upper();
             let job = rich::layout_plain("Your own HTML, shown here as text", &tag, f32::INFINITY);
             let galley = ui.painter().layout_job(job);
             let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(rect.min, galley, site::MUTED);
+            ui.painter().galley(rect.min, galley, site::muted());
             ui.add_space(this.rem(0.5));
-            let style = Style::new(this.rem(1.0), site::TEXT).link(site::ACCENT);
+            let style = Style::new(this.rem(1.0), site::text()).link(site::accent());
             let job = rich::layout(section.text("html"), &style, ui.available_width());
             let galley = ui.painter().layout_job(job);
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
-            ui.painter().galley(rect.min, galley, site::TEXT);
+            ui.painter().galley(rect.min, galley, site::text());
         });
     }
 }

@@ -134,9 +134,72 @@ pub struct Settings {
     /// The languages the site is published in.
     pub languages: Vec<Language>,
     pub header_dark_theme: bool,
+    /// The site's colours and fonts.
+    #[serde(skip_serializing_if = "Theme::is_default")]
+    pub theme: Theme,
     /// Everything else: social links, time zone, and keys from older versions.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The branding of a site: its colours and fonts. Anything left empty keeps
+/// the generator's default.
+///
+/// A page has a background and a text colour of its own; sections can take
+/// one of four other tones (soft, light, dark, accent), each a pair of
+/// colours from here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Theme {
+    pub background: String,
+    pub text: String,
+    /// Captions, bylines and other secondary text.
+    pub muted: String,
+    /// The background of soft sections and of cards.
+    pub surface: String,
+    pub border: String,
+    /// Buttons, links and accent sections.
+    pub accent: String,
+    pub accent_text: String,
+    pub light_background: String,
+    pub light_text: String,
+    pub dark_background: String,
+    pub dark_text: String,
+    /// CSS font stacks, such as `Georgia, serif`.
+    pub heading_font: String,
+    pub body_font: String,
+    /// How round buttons and cards are, in pixels.
+    pub radius: String,
+}
+
+impl Theme {
+    pub fn is_default(&self) -> bool {
+        self == &Theme::default()
+    }
+
+    /// The custom properties of the site stylesheet and what this theme
+    /// sets them to, for the ones it sets.
+    pub fn properties(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("--color-bg", &self.background),
+            ("--color-text", &self.text),
+            ("--color-muted", &self.muted),
+            ("--color-surface", &self.surface),
+            ("--color-border", &self.border),
+            ("--color-accent", &self.accent),
+            ("--color-accent-text", &self.accent_text),
+            ("--color-light-bg", &self.light_background),
+            ("--color-light-text", &self.light_text),
+            ("--color-dark-bg", &self.dark_background),
+            ("--color-dark-text", &self.dark_text),
+            ("--font-heading", &self.heading_font),
+            ("--font-body", &self.body_font),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(name, value)| (name, value.trim()))
+        .collect()
+    }
 }
 
 impl Settings {

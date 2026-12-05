@@ -482,3 +482,74 @@ fn audit_reports_what_needs_an_author() {
     assert!(warnings.iter().any(|m| m.contains("The page is empty")));
     assert!(warnings.iter().any(|m| m.contains("has no description")));
 }
+
+#[test]
+fn branding_and_the_wider_set_of_sections() {
+    let mut project = sample();
+    project.settings.theme.background = "#0e0e12".into();
+    project.settings.theme.accent = "#0074e0".into();
+    project.settings.theme.heading_font = "Outfit, sans-serif".into();
+    project.settings.theme.radius = "0".into();
+    project.pages[0].sections = vec![
+        section(
+            "Split",
+            json!({"eyebrow": "My book", "heading": "Yes to life", "text": "<p>Body</p>",
+                   "image": "/uploads/book.jpg", "alt": "The book", "imageSide": "left", "tone": "soft"}),
+        ),
+        section(
+            "Cards",
+            json!({"heading": "Acts", "columns": "2", "tone": "dark",
+                   "cards": [{"heading": "Stage", "text": "<p>45 minutes</p>", "link": "/stage/"},
+                             {"heading": "Close up", "image": "/uploads/c.jpg", "alt": "Cards"}]}),
+        ),
+        section(
+            "Quote",
+            json!({"text": "<p>Magic.</p>", "author": "A guest", "tone": "light"}),
+        ),
+        section(
+            "Gallery",
+            json!({"heading": "Photos", "images": [{"src": "/uploads/1.jpg", "alt": "One"},
+                                                     {"src": "", "alt": "Skipped"}]}),
+        ),
+        section(
+            "Contact",
+            json!({"heading": "Booking", "tone": "accent",
+                   "items": [{"label": "E-mail", "value": "a@b.sk", "link": "mailto:a@b.sk", "action": "Write"}]}),
+        ),
+        section(
+            "Links",
+            json!({"heading": "Media", "links": [{"label": "Podcast", "link": "https://p.example", "openAsPopup": true}]}),
+        ),
+        section("Cta", json!({"heading": "Follow along", "darkTheme": true})),
+    ];
+    let site = published(&project);
+    let home = site.text("index.html").unwrap();
+
+    assert!(home.contains("<style>:root{--color-bg:#0e0e12;"));
+    assert!(home.contains("--color-accent:#0074e0"));
+    assert!(home.contains("--font-heading:Outfit, sans-serif"));
+    assert!(home.contains("--radius:0px"));
+
+    assert!(home.contains("class=\"split flip tone-soft\""));
+    assert!(home.contains("<p class=\"eyebrow\">My book</p>"));
+    assert!(home.contains("alt=\"The book\""));
+    assert!(home.contains("class=\"cards dark\""));
+    assert!(home.contains("class=\"card-grid cols-2\""));
+    assert!(home.contains("href=\"/stage/\""));
+    assert!(home.contains("class=\"quote tone-light\""));
+    assert!(home.contains("<figcaption>A guest</figcaption>"));
+    assert_eq!(count(home, "/uploads/1.jpg"), 1);
+    assert!(!home.contains("Skipped"));
+    assert!(home.contains("class=\"contact tone-accent\""));
+    assert!(home.contains("href=\"mailto:a@b.sk\""));
+    assert!(home.contains("aria-label=\"Media\""));
+    assert!(home.contains("target=\"_blank\" rel=\"noopener\""));
+    assert!(
+        home.contains("class=\"cta dark\""),
+        "the old dark switch still works"
+    );
+    assert_eq!(count(home, "<h1"), 1);
+
+    let plain = published(&sample());
+    assert!(!plain.text("index.html").unwrap().contains("<style>:root"));
+}
