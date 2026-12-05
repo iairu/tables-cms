@@ -6,7 +6,7 @@
 //! For checks and documentation, the window can take a picture of itself
 //! and quit: set `TABLES_SCREENSHOT` to where the picture goes, and
 //! optionally `TABLES_PAGE` (a page's address), `TABLES_SELECT` (a section,
-//! counted from 1), `TABLES_DEVICE`
+//! counted from 1), `TABLES_THEME` (`dark`, `light`), `TABLES_DEVICE`
 //! (`desktop`, `tablet`, `phone`) and `TABLES_VIEW` (`blog`, `files`,
 //! `tables`, `settings`, `history`, `review`).
 
@@ -18,6 +18,7 @@ mod canvas;
 mod editor;
 mod inspector;
 mod panels;
+mod prefs;
 mod rich;
 mod theme;
 
@@ -36,6 +37,11 @@ fn options() -> Options {
             .ok()
             .and_then(|n| n.parse().ok()),
         page: std::env::var("TABLES_PAGE").ok(),
+        theme: match std::env::var("TABLES_THEME").as_deref() {
+            Ok("light") => Some(theme::Mode::Light),
+            Ok("dark") => Some(theme::Mode::Dark),
+            _ => None,
+        },
         device: match std::env::var("TABLES_DEVICE").as_deref() {
             Ok("phone") => Some(Device::Phone),
             Ok("tablet") => Some(Device::Tablet),
@@ -59,11 +65,18 @@ fn options() -> Options {
 
 fn main() -> eframe::Result {
     let options = options();
+    // The header of the editor is the title bar: it moves the window and
+    // holds the minimise, maximise and close buttons.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("TABLES CMS")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([960.0, 600.0])
+        .with_decorations(false);
+    if let Some(icon) = theme::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("TABLES CMS")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([960.0, 600.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -72,7 +85,9 @@ fn main() -> eframe::Result {
         Box::new(move |creation| {
             theme::install(&creation.egui_ctx);
             egui_extras::install_image_loaders(&creation.egui_ctx);
-            Ok(Box::new(App::new(options)))
+            let app = App::new(options);
+            theme::set_mode(&creation.egui_ctx, app.mode());
+            Ok(Box::new(app))
         }),
     )
 }

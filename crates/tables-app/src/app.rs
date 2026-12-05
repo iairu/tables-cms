@@ -16,7 +16,8 @@ use crate::canvas::{self, Canvas};
 use crate::editor::{Action, Device, Editor, View};
 use crate::inspector::{self, caption, small_button};
 use crate::panels;
-use crate::theme::{body, mono, semi, PAL};
+use crate::prefs::Prefs;
+use crate::theme::{self, body, mono, semi, Mode, PAL};
 
 /// Projects opened lately, newest first.
 #[derive(Default)]
@@ -74,6 +75,8 @@ pub struct Options {
     pub select: Option<usize>,
     /// The address (slug) of the page to open on.
     pub page: Option<String>,
+    /// Draw the chrome dark or light, whatever the settings say.
+    pub theme: Option<crate::theme::Mode>,
     pub device: Option<Device>,
     pub view: Option<View>,
     /// Do not read or write the list of recent projects.
@@ -88,6 +91,7 @@ pub struct App {
     new_page: Option<String>,
     problem: Option<String>,
     shot: Option<Shot>,
+    prefs: Prefs,
 }
 
 impl App {
@@ -103,6 +107,17 @@ impl App {
             new_name: String::new(),
             new_page: None,
             problem: None,
+            prefs: {
+                let mut prefs = if options.no_recent {
+                    Prefs::in_memory()
+                } else {
+                    Prefs::load()
+                };
+                if let Some(mode) = options.theme {
+                    prefs.theme = if mode == Mode::Light { "light" } else { "dark" }.into();
+                }
+                prefs
+            },
             shot: options.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
@@ -141,6 +156,11 @@ impl App {
             }
         }
         app
+    }
+
+    /// Whether the chrome is dark or light.
+    pub fn mode(&self) -> Mode {
+        self.prefs.mode()
     }
 
     pub fn open(&mut self, path: &Path) {
@@ -196,17 +216,22 @@ impl App {
 
     /// Draws one frame and applies what was asked for in it.
     pub fn frame(&mut self, ui: &mut Ui) {
+        resize_edges(ui);
         let Some(editor) = &self.editor else {
+            let mut chrome = Chrome::default();
+            bare_title_bar(ui, &mut chrome);
+            self.chrome(ui, chrome);
             self.welcome(ui);
             return;
         };
+        let mut chrome = Chrome::default();
         // The preview server and other windows change nothing, but a file
         // dialog can take a while: draw from what the workspace holds now.
         let mut actions: Vec<Action> = Vec::new();
         let mut close = false;
 
         shortcuts(ui, editor, &mut actions);
-        top_bar(ui, editor, &mut actions, &mut close);
+        top_bar(ui, editor, &mut actions, &mut close, &mut chrome);
         status_bar(ui, editor);
         self.left_panel(ui, &mut actions);
         let Some(editor) = &self.editor else { return };
@@ -264,6 +289,19 @@ impl App {
         if close {
             self.editor = None;
             self.new_page = None;
+        }
+        self.chrome(ui, chrome);
+    }
+
+    /// Applies what the title bar asked for.
+    fn chrome(&mut self, ui: &Ui, chrome: Chrome) {
+        if chrome.toggle_theme {
+            let next = match self.prefs.mode() {
+                Mode::Dark => Mode::Light,
+                Mode::Light => Mode::Dark,
+            };
+            self.prefs.set_mode(next);
+            theme::set_mode(ui.ctx(), next);
         }
     }
 
@@ -463,17 +501,210 @@ fn segments<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)])
     chosen
 }
 
-fn top_bar(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>, close: &mut bool) {
+/// What the title bar asks of the application.
+#[derive(Default)]
+struct Chrome {
+    toggle_theme: bool,
+}
+
+/// How close to the edge of the window the pointer resizes it.
+const RESIZE_EDGE: f32 = 5.0;
+
+/// The window has no frame of its own, so its edges are handled here: the
+/// pointer shows which way an edge moves, and a press starts the resize.
+fn resize_edges(ui: &Ui) {
+    use egui::viewport::ResizeDirection as Direction;
+    let ctx = ui.ctx();
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    let Some(pointer) = ctx.input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    if maximized {
+        return;
+    }
+    let screen = ctx.content_rect();
+    let left = pointer.x - screen.left() < RESIZE_EDGE;
+    let right = screen.right() - pointer.x < RESIZE_EDGE;
+    let top = pointer.y - screen.top() < RESIZE_EDGE;
+    let bottom = screen.bottom() - pointer.y < RESIZE_EDGE;
+    let (direction, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (Direction::NorthWest, egui::CursorIcon::ResizeNorthWest),
+        (_, true, true, _) => (Direction::NorthEast, egui::CursorIcon::ResizeNorthEast),
+        (true, _, _, true) => (Direction::SouthWest, egui::CursorIcon::ResizeSouthWest),
+        (_, true, _, true) => (Direction::SouthEast, egui::CursorIcon::ResizeSouthEast),
+        (true, ..) => (Direction::West, egui::CursorIcon::ResizeWest),
+        (_, true, ..) => (Direction::East, egui::CursorIcon::ResizeEast),
+        (_, _, true, _) => (Direction::North, egui::CursorIcon::ResizeNorth),
+        (_, _, _, true) => (Direction::South, egui::CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|input| input.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+}
+
+/// Makes the empty parts of a bar move the window; a double click makes it
+/// fill the screen or go back. Call it before the bar's own controls, which
+/// then stay on top.
+fn drag_window(ui: &mut Ui) {
+    let rect = ui.max_rect().expand2(vec2(12.0, 0.0));
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with("drag-window"),
+        Sense::click_and_drag(),
+    );
+    if response.double_clicked() {
+        let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+/// Minimise, maximise and close, for a right-to-left row: add them first.
+fn window_controls(ui: &mut Ui) {
+    let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+    let size = vec2(40.0, ui.available_height().min(46.0));
+    let control = |ui: &mut Ui, kind: u8, hint: &str| -> bool {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let response = response.on_hover_text(hint);
+        let hot = response.hovered();
+        let danger = kind == 2 && hot;
+        if hot {
+            let fill = if danger { PAL.danger } else { PAL.raised };
+            ui.painter().rect_filled(rect, 0.0, fill);
+        }
+        let colour = if danger {
+            Color32::WHITE
+        } else {
+            PAL.text_soft
+        };
+        let stroke = Stroke::new(1.2, colour);
+        let c = rect.center();
+        let r = 5.0;
+        match kind {
+            0 => {
+                ui.painter()
+                    .line_segment([c + vec2(-r, 0.5), c + vec2(r, 0.5)], stroke);
+            }
+            1 if maximized => {
+                let back = egui::Rect::from_center_size(
+                    c + vec2(1.5, -1.5),
+                    vec2(2.0 * r - 2.0, 2.0 * r - 2.0),
+                );
+                let front = egui::Rect::from_center_size(
+                    c + vec2(-1.5, 1.5),
+                    vec2(2.0 * r - 2.0, 2.0 * r - 2.0),
+                );
+                ui.painter()
+                    .rect_stroke(back, 0.0, stroke, egui::StrokeKind::Inside);
+                ui.painter()
+                    .rect_filled(front, 0.0, if hot { PAL.raised } else { PAL.panel });
+                ui.painter()
+                    .rect_stroke(front, 0.0, stroke, egui::StrokeKind::Inside);
+            }
+            1 => {
+                let square = egui::Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r));
+                ui.painter()
+                    .rect_stroke(square, 0.0, stroke, egui::StrokeKind::Inside);
+            }
+            _ => {
+                ui.painter()
+                    .line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
+                ui.painter()
+                    .line_segment([c + vec2(-r, r), c + vec2(r, -r)], stroke);
+            }
+        }
+        response.clicked()
+    };
+    ui.spacing_mut().item_spacing.x = 0.0;
+    if control(ui, 2, "Close") {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    let label = if maximized { "Restore" } else { "Maximise" };
+    if control(ui, 1, label) {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+    if control(ui, 0, "Minimise") {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+    ui.spacing_mut().item_spacing.x = 8.0;
+}
+
+/// The switch between the dark and the light chrome.
+fn theme_switch(ui: &mut Ui, chrome: &mut Chrome) {
+    let (name, hint) = match theme::mode() {
+        Mode::Dark => ("Light", "Switch to the light look"),
+        Mode::Light => ("Dark", "Switch to the dark look"),
+    };
+    if ui
+        .add(
+            egui::Button::new(RichText::new(name).font(body(12.0)).color(PAL.text_soft))
+                .frame(false),
+        )
+        .on_hover_text(hint)
+        .clicked()
+    {
+        chrome.toggle_theme = true;
+    }
+}
+
+/// The TABLES CMS mark, white on dark and black on light.
+fn mark(ui: &mut Ui) {
+    ui.add(
+        egui::Image::new(theme::icon())
+            .fit_to_exact_size(vec2(20.0, 20.0))
+            .sense(Sense::hover()),
+    );
+}
+
+fn title_bar_frame() -> Frame {
+    Frame::new().fill(PAL.panel).inner_margin(Margin {
+        left: 12,
+        right: 0,
+        top: 0,
+        bottom: 0,
+    })
+}
+
+/// The title bar of the window while no site is open.
+fn bare_title_bar(ui: &mut Ui, chrome: &mut Chrome) {
+    egui::Panel::top("bar")
+        .exact_size(46.0)
+        .frame(title_bar_frame())
+        .show(ui, |ui| {
+            drag_window(ui);
+            ui.horizontal_centered(|ui| {
+                mark(ui);
+                ui.label(RichText::new("TABLES CMS").font(semi(13.0)).color(PAL.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    window_controls(ui);
+                    ui.add_space(4.0);
+                    theme_switch(ui, chrome);
+                });
+            });
+        });
+}
+
+fn top_bar(
+    ui: &mut Ui,
+    editor: &Editor,
+    actions: &mut Vec<Action>,
+    close: &mut bool,
+    chrome: &mut Chrome,
+) {
     let snap = &editor.snap;
     egui::Panel::top("bar")
         .exact_size(46.0)
-        .frame(
-            Frame::new()
-                .fill(PAL.panel)
-                .inner_margin(Margin::symmetric(12, 0)),
-        )
+        .frame(title_bar_frame())
         .show(ui, |ui| {
+            drag_window(ui);
             ui.horizontal_centered(|ui| {
+                mark(ui);
                 if ui
                     .add(
                         egui::Button::new(RichText::new("TABLES").font(semi(13.0)).color(PAL.text))
@@ -503,6 +734,10 @@ fn top_bar(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>, close: &mut 
                 );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    window_controls(ui);
+                    ui.add_space(4.0);
+                    theme_switch(ui, chrome);
+                    ui.add_space(4.0);
                     let publish = egui::Button::new(
                         RichText::new("Publish")
                             .font(semi(12.5))

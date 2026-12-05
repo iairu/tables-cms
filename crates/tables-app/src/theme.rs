@@ -1,4 +1,4 @@
-//! How the editor looks: a dark, square-cornered chrome around a canvas that
+//! How the editor looks: a square-cornered chrome, dark or light, around a canvas that
 //! takes its colours from the site being edited.
 
 use std::path::PathBuf;
@@ -25,7 +25,15 @@ pub struct Pal {
     pub warn: Color32,
 }
 
-pub const PAL: Pal = Pal {
+/// Whether the editor chrome is dark or light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Dark,
+    Light,
+}
+
+const DARK: Pal = Pal {
     bg: Color32::from_rgb(0x0d, 0x0e, 0x10),
     panel: Color32::from_rgb(0x14, 0x16, 0x19),
     raised: Color32::from_rgb(0x1c, 0x1f, 0x23),
@@ -40,6 +48,79 @@ pub const PAL: Pal = Pal {
     ok: Color32::from_rgb(0x4c, 0xc3, 0x8a),
     warn: Color32::from_rgb(0xe8, 0xb3, 0x39),
 };
+
+/// The light chrome. Its accent is the blue of the TABLES CMS icon.
+const LIGHT: Pal = Pal {
+    bg: Color32::from_rgb(0xee, 0xf0, 0xf3),
+    panel: Color32::from_rgb(0xfb, 0xfb, 0xfc),
+    raised: Color32::from_rgb(0xe9, 0xeb, 0xef),
+    line: Color32::from_rgb(0xd5, 0xd9, 0xdf),
+    line_strong: Color32::from_rgb(0xae, 0xb4, 0xbd),
+    text: Color32::from_rgb(0x14, 0x16, 0x19),
+    text_soft: Color32::from_rgb(0x47, 0x4e, 0x58),
+    text_faint: Color32::from_rgb(0x74, 0x7c, 0x88),
+    accent: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+    accent_text: Color32::WHITE,
+    danger: Color32::from_rgb(0xc6, 0x28, 0x28),
+    ok: Color32::from_rgb(0x15, 0x7a, 0x49),
+    warn: Color32::from_rgb(0x8f, 0x62, 0x00),
+};
+
+static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The palette in use. `PAL.text` reads the colour of the current mode.
+pub struct Current;
+
+pub static PAL: Current = Current;
+
+impl std::ops::Deref for Current {
+    type Target = Pal;
+
+    fn deref(&self) -> &Pal {
+        if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            &LIGHT
+        } else {
+            &DARK
+        }
+    }
+}
+
+/// The mode the chrome is drawn in.
+pub fn mode() -> Mode {
+    if LIGHT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        Mode::Light
+    } else {
+        Mode::Dark
+    }
+}
+
+/// Switches the chrome between dark and light.
+pub fn set_mode(ctx: &egui::Context, mode: Mode) {
+    LIGHT_MODE.store(mode == Mode::Light, std::sync::atomic::Ordering::Relaxed);
+    apply_visuals(ctx);
+}
+
+const ICON_SVG: &str = include_str!("../assets/tables-icon.svg");
+/// The blue of the icon as the file has it.
+const ICON_BLUE: &str = "rgb(29,78,216)";
+
+/// The TABLES CMS mark in one colour: white on the dark chrome, black on
+/// the light one.
+pub fn icon() -> egui::ImageSource<'static> {
+    let (uri, colour) = match mode() {
+        Mode::Dark => ("bytes://tables-icon-white.svg", "rgb(255,255,255)"),
+        Mode::Light => ("bytes://tables-icon-black.svg", "rgb(0,0,0)"),
+    };
+    egui::ImageSource::Bytes {
+        uri: uri.into(),
+        bytes: ICON_SVG.replace(ICON_BLUE, colour).into_bytes().into(),
+    }
+}
+
+/// The blue icon of the program, for the window and the task bar.
+pub fn window_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/tables-icon.png")).ok()
+}
 
 /// The colours and fonts of the site being edited: the stylesheet's
 /// defaults (see `site.css`) with the site's branding over them.
@@ -318,38 +399,7 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Proportional, site_chain);
     ctx.set_fonts(fonts);
 
-    let p = &PAL;
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = p.panel;
-    visuals.window_fill = p.raised;
-    visuals.extreme_bg_color = p.bg;
-    visuals.faint_bg_color = p.raised;
-    visuals.window_corner_radius = CornerRadius::ZERO;
-    visuals.menu_corner_radius = CornerRadius::ZERO;
-    visuals.window_stroke = Stroke::new(1.0, p.line_strong);
-    visuals.window_shadow = egui::Shadow::NONE;
-    visuals.popup_shadow = egui::Shadow::NONE;
-    visuals.selection.bg_fill = p.accent.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(1.0, p.accent);
-    visuals.text_cursor.stroke = Stroke::new(2.0, p.accent);
-    visuals.hyperlink_color = p.accent;
-    visuals.override_text_color = Some(p.text);
-    let widgets = &mut visuals.widgets;
-    for (state, fill, stroke, fg) in [
-        (&mut widgets.noninteractive, p.panel, p.line, p.text_soft),
-        (&mut widgets.inactive, p.raised, p.line, p.text),
-        (&mut widgets.hovered, p.raised, p.line_strong, p.text),
-        (&mut widgets.active, p.line, p.accent, p.text),
-        (&mut widgets.open, p.raised, p.accent, p.text),
-    ] {
-        state.corner_radius = CornerRadius::ZERO;
-        state.bg_fill = fill;
-        state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, stroke);
-        state.fg_stroke = Stroke::new(1.0, fg);
-        state.expansion = 0.0;
-    }
-    ctx.set_visuals(visuals);
+    apply_visuals(ctx);
 
     ctx.global_style_mut(|style| {
         #[cfg(debug_assertions)]
@@ -411,9 +461,63 @@ pub fn to_hex(color: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
 }
 
+/// The colours of egui's own widgets, from the current palette.
+fn apply_visuals(ctx: &egui::Context) {
+    let p: &Pal = &PAL;
+    let mut visuals = match mode() {
+        Mode::Dark => egui::Visuals::dark(),
+        Mode::Light => egui::Visuals::light(),
+    };
+    visuals.panel_fill = p.panel;
+    visuals.window_fill = p.raised;
+    visuals.extreme_bg_color = p.bg;
+    visuals.faint_bg_color = p.raised;
+    visuals.window_corner_radius = CornerRadius::ZERO;
+    visuals.menu_corner_radius = CornerRadius::ZERO;
+    visuals.window_stroke = Stroke::new(1.0, p.line_strong);
+    visuals.window_shadow = egui::Shadow::NONE;
+    visuals.popup_shadow = egui::Shadow::NONE;
+    visuals.selection.bg_fill = p.accent.gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    visuals.text_cursor.stroke = Stroke::new(2.0, p.accent);
+    visuals.hyperlink_color = p.accent;
+    visuals.override_text_color = Some(p.text);
+    let widgets = &mut visuals.widgets;
+    for (state, fill, stroke, fg) in [
+        (&mut widgets.noninteractive, p.panel, p.line, p.text_soft),
+        (&mut widgets.inactive, p.raised, p.line, p.text),
+        (&mut widgets.hovered, p.raised, p.line_strong, p.text),
+        (&mut widgets.active, p.line, p.accent, p.text),
+        (&mut widgets.open, p.raised, p.accent, p.text),
+    ] {
+        state.corner_radius = CornerRadius::ZERO;
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, stroke);
+        state.fg_stroke = Stroke::new(1.0, fg);
+        state.expansion = 0.0;
+    }
+    ctx.set_visuals(visuals);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chrome_has_a_dark_and_a_light_palette() {
+        // Both palettes keep text readable on their panels.
+        for pal in [&DARK, &LIGHT] {
+            let contrast = (luminance(pal.text) - luminance(pal.panel)).abs();
+            assert!(contrast > 0.6, "text on panel");
+            let on_accent = (luminance(pal.accent_text) - luminance(pal.accent)).abs();
+            assert!(on_accent > 0.4, "text on the accent");
+        }
+        assert!(luminance(DARK.panel) < 0.2 && luminance(LIGHT.panel) > 0.9);
+        // The mark is one colour, taken from the blue of the file.
+        assert_eq!(ICON_SVG.matches(ICON_BLUE).count(), 1);
+        assert!(window_icon().is_some_and(|icon| icon.width == 256 && icon.height == 256));
+    }
 
     #[test]
     fn colours_parse_and_print() {
