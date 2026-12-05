@@ -41,23 +41,157 @@ pub const PAL: Pal = Pal {
     warn: Color32::from_rgb(0xe8, 0xb3, 0x39),
 };
 
-/// The colours a generated site starts with (see `site.css`).
+/// The colours and fonts of the site being edited: the stylesheet's
+/// defaults (see `site.css`) with the site's branding over them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SitePal {
+    pub bg: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub surface: Color32,
+    pub border: Color32,
+    pub accent: Color32,
+    pub accent_text: Color32,
+    pub light_bg: Color32,
+    pub light_text: Color32,
+    pub dark_bg: Color32,
+    pub dark_text: Color32,
+    /// Corner radius of buttons and cards, in site pixels.
+    pub radius: f32,
+    pub heading_serif: bool,
+    pub body_serif: bool,
+}
+
+impl SitePal {
+    pub const DEFAULT: SitePal = SitePal {
+        bg: Color32::from_rgb(0xfd, 0xfd, 0xfd),
+        text: Color32::from_rgb(0x16, 0x18, 0x1d),
+        muted: Color32::from_rgb(0x5b, 0x64, 0x72),
+        surface: Color32::from_rgb(0xf4, 0xf4, 0xf4),
+        border: Color32::from_rgb(0xe2, 0xe8, 0xf0),
+        accent: Color32::from_rgb(0x1d, 0x4e, 0xd8),
+        accent_text: Color32::WHITE,
+        light_bg: Color32::WHITE,
+        light_text: Color32::from_rgb(0x16, 0x18, 0x1d),
+        dark_bg: Color32::BLACK,
+        dark_text: Color32::WHITE,
+        radius: 4.0,
+        heading_serif: false,
+        body_serif: false,
+    };
+
+    /// The palette of a site with this branding.
+    pub fn of(theme: &tables_core::Theme) -> Self {
+        let base = Self::DEFAULT;
+        let colour = |value: &str, default: Color32| parse_color(value).unwrap_or(default);
+        let bg = colour(&theme.background, base.bg);
+        let text = colour(&theme.text, base.text);
+        // On a dark page the defaults for the quieter colours follow the
+        // text, as light greys would glare.
+        let dark_page = luminance(bg) < 0.4;
+        let (muted, surface, border) = if dark_page {
+            (
+                mix(text, bg, 0.35),
+                mix(bg, text, 0.07),
+                mix(bg, text, 0.16),
+            )
+        } else {
+            (base.muted, base.surface, base.border)
+        };
+        SitePal {
+            bg,
+            text,
+            muted: colour(&theme.muted, muted),
+            surface: colour(&theme.surface, surface),
+            border: colour(&theme.border, border),
+            accent: colour(&theme.accent, base.accent),
+            accent_text: colour(&theme.accent_text, base.accent_text),
+            light_bg: colour(&theme.light_background, base.light_bg),
+            light_text: colour(&theme.light_text, base.light_text),
+            dark_bg: colour(&theme.dark_background, base.dark_bg),
+            dark_text: colour(&theme.dark_text, base.dark_text),
+            radius: theme
+                .radius
+                .trim()
+                .trim_end_matches("px")
+                .parse()
+                .unwrap_or(base.radius),
+            heading_serif: is_serif(&theme.heading_font),
+            body_serif: is_serif(&theme.body_font),
+        }
+    }
+}
+
+/// Whether a CSS font stack ends in a serif face.
+pub fn is_serif(stack: &str) -> bool {
+    let stack = stack.to_ascii_lowercase();
+    let last = stack.rsplit(',').next().unwrap_or("").trim();
+    last == "serif"
+        || (!stack.contains("sans") && (stack.contains("georgia") || stack.contains("times")))
+}
+
+/// How light a colour is, from 0 (black) to 1 (white).
+pub fn luminance(colour: Color32) -> f32 {
+    (0.2126 * colour.r() as f32 + 0.7152 * colour.g() as f32 + 0.0722 * colour.b() as f32) / 255.0
+}
+
+/// `a` with `amount` of `b` mixed in.
+pub fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
+    let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * amount).round() as u8;
+    Color32::from_rgb(
+        channel(a.r(), b.r()),
+        channel(a.g(), b.g()),
+        channel(a.b(), b.b()),
+    )
+}
+
+/// The palette the canvas draws with. It is set at the start of a frame from
+/// the open project; drawing happens on one thread.
 pub mod site {
+    use super::SitePal;
     use eframe::egui::Color32;
-    pub const BG: Color32 = Color32::from_rgb(0xfd, 0xfd, 0xfd);
-    pub const TEXT: Color32 = Color32::from_rgb(0x16, 0x18, 0x1d);
-    pub const MUTED: Color32 = Color32::from_rgb(0x5b, 0x64, 0x72);
-    pub const SURFACE: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf4);
-    pub const BORDER: Color32 = Color32::from_rgb(0xe2, 0xe8, 0xf0);
-    pub const ACCENT: Color32 = Color32::from_rgb(0x1d, 0x4e, 0xd8);
-    pub const DARK_BG: Color32 = Color32::BLACK;
-    pub const DARK_TEXT: Color32 = Color32::WHITE;
-    pub const DARK_BORDER: Color32 = Color32::from_rgb(0x42, 0x42, 0x42);
+    use std::cell::Cell;
+
+    thread_local! {
+        static CURRENT: Cell<SitePal> = const { Cell::new(SitePal::DEFAULT) };
+    }
+
+    pub fn set(pal: SitePal) {
+        CURRENT.with(|current| current.set(pal));
+    }
+
+    pub fn pal() -> SitePal {
+        CURRENT.with(Cell::get)
+    }
+
+    pub fn bg() -> Color32 {
+        pal().bg
+    }
+    pub fn text() -> Color32 {
+        pal().text
+    }
+    pub fn muted() -> Color32 {
+        pal().muted
+    }
+    pub fn surface() -> Color32 {
+        pal().surface
+    }
+    pub fn border() -> Color32 {
+        pal().border
+    }
+    pub fn accent() -> Color32 {
+        pal().accent
+    }
+    pub fn dark_bg() -> Color32 {
+        pal().dark_bg
+    }
 }
 
 const SEMIBOLD: &str = "semibold";
 const SITE: &str = "site";
 const SITE_BOLD: &str = "site-bold";
+const SITE_SERIF: &str = "site-serif";
+const SITE_SERIF_BOLD: &str = "site-serif-bold";
 
 pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -72,8 +206,13 @@ pub fn mono(size: f32) -> FontId {
 }
 
 /// The font the canvas draws site text in.
-pub fn site_font(size: f32, bold: bool) -> FontId {
-    let family = if bold { SITE_BOLD } else { SITE };
+pub fn site_font(size: f32, bold: bool, serif: bool) -> FontId {
+    let family = match (serif, bold) {
+        (false, false) => SITE,
+        (false, true) => SITE_BOLD,
+        (true, false) => SITE_SERIF,
+        (true, true) => SITE_SERIF_BOLD,
+    };
     FontId::new(size, FontFamily::Name(family.into()))
 }
 
@@ -126,6 +265,18 @@ pub fn install(ctx: &egui::Context) {
         "Arial Bold.ttf",
     ]);
     let semibold = system_font(&["seguisb.ttf"]);
+    let serif = system_font(&[
+        "georgia.ttf",
+        "DejaVuSerif.ttf",
+        "LiberationSerif-Regular.ttf",
+        "Georgia.ttf",
+    ]);
+    let serif_bold = system_font(&[
+        "georgiab.ttf",
+        "DejaVuSerif-Bold.ttf",
+        "LiberationSerif-Bold.ttf",
+        "Georgia Bold.ttf",
+    ]);
 
     let mut add = |key: &str, data: Option<Vec<u8>>| -> Vec<String> {
         let mut chain = fallback.clone();
@@ -140,6 +291,8 @@ pub fn install(ctx: &egui::Context) {
     let site_chain = add("system-regular", regular);
     let bold_chain = add("system-bold", bold);
     let semibold_chain = add("system-semibold", semibold);
+    let serif_chain = add("system-serif", serif);
+    let serif_bold_chain = add("system-serif-bold", serif_bold);
     let has_semibold = semibold_chain.len() > fallback.len();
 
     fonts
@@ -156,6 +309,12 @@ pub fn install(ctx: &egui::Context) {
             bold_chain
         },
     );
+    fonts
+        .families
+        .insert(FontFamily::Name(SITE_SERIF.into()), serif_chain);
+    fonts
+        .families
+        .insert(FontFamily::Name(SITE_SERIF_BOLD.into()), serif_bold_chain);
     fonts.families.insert(FontFamily::Proportional, site_chain);
     ctx.set_fonts(fonts);
 
@@ -259,11 +418,33 @@ mod tests {
     #[test]
     fn colours_parse_and_print() {
         assert_eq!(parse_color("#fff"), Some(Color32::WHITE));
-        assert_eq!(parse_color(" #1d4ed8 "), Some(site::ACCENT));
+        assert_eq!(parse_color(" #1d4ed8 "), Some(SitePal::DEFAULT.accent));
         assert_eq!(parse_color("black"), Some(Color32::BLACK));
         assert_eq!(parse_color("#12"), None);
         assert_eq!(parse_color("#čč"), None);
         assert_eq!(parse_color("rgb(1,2,3)"), None);
-        assert_eq!(to_hex(site::ACCENT), "#1d4ed8");
+    }
+
+    #[test]
+    fn a_site_palette_follows_its_branding() {
+        let mut theme = tables_core::Theme::default();
+        assert_eq!(SitePal::of(&theme), SitePal::DEFAULT);
+        theme.background = "#0e0e12".into();
+        theme.text = "#ffffff".into();
+        theme.accent = "#0074e0".into();
+        theme.heading_font = "\"Cormorant Garamond\", Georgia, serif".into();
+        theme.body_font = "Figtree, system-ui, sans-serif".into();
+        theme.radius = "0".into();
+        let pal = SitePal::of(&theme);
+        assert_eq!(pal.bg, Color32::from_rgb(0x0e, 0x0e, 0x12));
+        assert_eq!(pal.accent, Color32::from_rgb(0x00, 0x74, 0xe0));
+        assert!(
+            luminance(pal.surface) < 0.2,
+            "cards stay dark on a dark page"
+        );
+        assert!(luminance(pal.muted) > 0.5, "secondary text stays readable");
+        assert!(pal.heading_serif && !pal.body_serif);
+        assert_eq!(pal.radius, 0.0);
+        assert_eq!(to_hex(SitePal::DEFAULT.accent), "#1d4ed8");
     }
 }

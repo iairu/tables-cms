@@ -59,6 +59,7 @@ impl Recent {
 struct Shot {
     path: PathBuf,
     frames: u32,
+    since: std::time::Instant,
     asked: bool,
     done: Arc<AtomicBool>,
 }
@@ -103,6 +104,7 @@ impl App {
             shot: options.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
+                since: std::time::Instant::now(),
                 asked: false,
                 done: Arc::new(AtomicBool::new(false)),
             }),
@@ -803,7 +805,10 @@ impl eframe::App for App {
             shot.frames += 1;
             if shot.done.load(Ordering::Relaxed) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if shot.frames > 12 && !shot.asked {
+            } else if shot.frames > 12
+                && shot.since.elapsed() > std::time::Duration::from_millis(1500)
+                && !shot.asked
+            {
                 shot.asked = true;
                 let (path, done) = (shot.path.clone(), shot.done.clone());
                 let callback =

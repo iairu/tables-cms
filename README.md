@@ -25,7 +25,9 @@ Rust code is a Cargo workspace at the repository root:
 | `crates/tables-cli` | The `tables` command. |
 | `crates/tables-app` | The editor, `tables-cms`: a native window (egui) that draws the page with its sections and lets you change them in place. |
 
-Still to come in the editor: panels for the blog, site settings, uploads and data tables, and a Windows installer.
+A site's branding (colours, fonts, corner radius) is part of its settings and is written into every page as CSS custom properties, so the same sections take on the look of the site. Each section also picks its colours from that branding: as the page, soft, light, dark or accent.
+
+Still to come: a Windows installer.
 
 ## Other commands
 

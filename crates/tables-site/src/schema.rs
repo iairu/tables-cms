@@ -122,8 +122,28 @@ fn buttons(key: &'static str, label: &'static str) -> Field {
     )
 }
 
-fn dark() -> Field {
-    flag("darkTheme", "Dark theme")
+/// The colours of a section, from the site's branding.
+fn tone() -> Field {
+    select(
+        "tone",
+        "Colours",
+        &[
+            ("", "As the page"),
+            ("soft", "Soft"),
+            ("light", "Light"),
+            ("dark", "Dark"),
+            ("accent", "Accent"),
+        ],
+    )
+    .hint("The colours themselves are set once for the site, under Site settings.")
+}
+
+fn columns() -> Field {
+    select(
+        "columns",
+        "Columns",
+        &[("3", "Three"), ("2", "Two"), ("4", "Four")],
+    )
 }
 
 /// A section kind as the editor sees it.
@@ -184,7 +204,7 @@ pub fn schemas() -> Vec<KindSchema> {
                 color("backgroundColor", "Background colour"),
                 media("backgroundTexture", "Background texture"),
                 number("minimalHeight", "Minimum height (% of the screen)"),
-                dark(),
+                tone(),
             ],
             json!({"heading": "New heading", "text": "<p>A sentence that says what this page is about.</p>"}),
         ),
@@ -192,8 +212,158 @@ pub fn schemas() -> Vec<KindSchema> {
             "RichText",
             "Text",
             "A heading and running text.",
-            vec![rich("heading", "Heading"), rich("text", "Text"), dark()],
+            vec![rich("heading", "Heading"), rich("text", "Text"), tone()],
             json!({"heading": "New section", "text": "<p>Write here.</p>"}),
+        ),
+        kind(
+            "Split",
+            "Picture and text",
+            "A picture beside a heading, text and buttons.",
+            vec![
+                text("eyebrow", "Small line above the heading"),
+                rich("heading", "Heading"),
+                rich("text", "Text"),
+                buttons("buttons", "Buttons"),
+                rich("note", "Note under the buttons"),
+                media("image", "Picture"),
+                text("alt", "Alternative text")
+                    .hint("What the picture shows, for screen readers and search engines."),
+                select(
+                    "imageSide",
+                    "Picture on the",
+                    &[("right", "Right"), ("left", "Left")],
+                ),
+                select(
+                    "imageShape",
+                    "Picture shape",
+                    &[
+                        ("", "As it is"),
+                        ("square", "Square"),
+                        ("portrait", "Portrait"),
+                        ("wide", "Wide"),
+                    ],
+                ),
+                tone(),
+            ],
+            json!({"heading": "About us", "text": "<p>Say who you are and what you do.</p>"}),
+        ),
+        kind(
+            "Cards",
+            "Cards",
+            "A grid of cards with a picture, a heading, text and a link: services, programmes, articles.",
+            vec![
+                rich("heading", "Heading"),
+                rich("text", "Introduction"),
+                list(
+                    "cards",
+                    "Cards",
+                    vec![
+                        media("image", "Picture"),
+                        text("alt", "Alternative text"),
+                        rich("heading", "Heading"),
+                        rich("text", "Text"),
+                        text("meta", "Bottom line").hint("A price, a duration, a date."),
+                        field("link", "Link", FieldType::Url)
+                            .hint("With a link, the whole card can be clicked."),
+                    ],
+                ),
+                columns(),
+                buttons("buttons", "Buttons under the cards"),
+                tone(),
+            ],
+            json!({"heading": "What we offer", "cards": [
+                {"heading": "First", "text": "<p>What it is.</p>"},
+                {"heading": "Second", "text": "<p>What it is.</p>"},
+                {"heading": "Third", "text": "<p>What it is.</p>"}]}),
+        ),
+        kind(
+            "Quote",
+            "Quote",
+            "One sentence, set large.",
+            vec![rich("text", "Quote"), text("author", "Who said it"), tone()],
+            json!({"text": "A sentence worth remembering."}),
+        ),
+        kind(
+            "Gallery",
+            "Gallery",
+            "Pictures in a grid, or in a row that scrolls sideways.",
+            vec![
+                rich("heading", "Heading"),
+                list(
+                    "images",
+                    "Pictures",
+                    vec![
+                        media("src", "Picture"),
+                        text("alt", "Alternative text"),
+                        text("caption", "Caption"),
+                    ],
+                ),
+                select(
+                    "layout",
+                    "Layout",
+                    &[("", "Grid"), ("carousel", "A row that scrolls")],
+                ),
+                columns(),
+                tone(),
+            ],
+            json!({"images": []}),
+        ),
+        kind(
+            "Contact",
+            "Contact",
+            "How to get in touch: a few words, a button, and addresses that can be clicked.",
+            vec![
+                rich("heading", "Heading"),
+                rich("text", "Text"),
+                buttons("buttons", "Buttons"),
+                list(
+                    "items",
+                    "Addresses",
+                    vec![
+                        text("label", "Label"),
+                        text("value", "Address"),
+                        field("link", "Link", FieldType::Url)
+                            .hint("mailto:name@example.com or tel:+421900000000"),
+                        text("action", "Words of the link").hint("Such as Send an e-mail."),
+                    ],
+                ),
+                tone(),
+            ],
+            json!({"heading": "Contact", "text": "<p>Write or call.</p>", "items": [
+                {"label": "E-mail", "value": "name@example.com", "link": "mailto:name@example.com"}]}),
+        ),
+        kind(
+            "Links",
+            "Link strip",
+            "A row of links to other places: media, profiles, shops.",
+            vec![
+                text("heading", "Title"),
+                list(
+                    "links",
+                    "Links",
+                    vec![
+                        text("label", "Label"),
+                        field("link", "Link", FieldType::Url),
+                        media("icon", "Icon"),
+                        flag("openAsPopup", "Open in a new tab"),
+                    ],
+                ),
+                tone(),
+            ],
+            json!({"links": [{"label": "A place elsewhere", "link": "https://example.com"}]}),
+        ),
+        kind(
+            "Cta",
+            "Call to action",
+            "A heading, a line of text and a button, centred.",
+            vec![
+                rich("heading", "Heading"),
+                rich("text", "Text"),
+                buttons("buttons", "Buttons"),
+                tone(),
+            ],
+            json!({"heading": "Ready when you are", "buttons": [
+                {"title": "Get in touch", "link": "#", "showAsButton": true}]}),
         ),
         kind(
             "Image",
@@ -204,6 +374,7 @@ pub fn schemas() -> Vec<KindSchema> {
                 text("alt", "Alternative text")
                     .hint("What the image shows, for screen readers and search engines."),
                 rich("caption", "Caption"),
+                tone(),
             ],
             json!({}),
         ),
@@ -258,7 +429,7 @@ pub fn schemas() -> Vec<KindSchema> {
                     ],
                 ),
                 media("backgroundImage", "Background image"),
-                dark(),
+                tone(),
             ],
             json!({"boxes": [{"heading": "First", "text": "Text"}, {"heading": "Second", "text": "Text"},
                              {"heading": "Third", "text": "Text"}]}),
@@ -273,7 +444,7 @@ pub fn schemas() -> Vec<KindSchema> {
                     .hint("Used when there is no logo, for an icon font the site loads."),
                 rich("text", "Text"),
                 buttons("buttons", "Buttons"),
-                dark(),
+                tone(),
             ],
             json!({"text": "A short announcement."}),
         ),
@@ -288,7 +459,7 @@ pub fn schemas() -> Vec<KindSchema> {
                     vec![rich("heading", "Number"), rich("subheading", "Caption")],
                 ),
                 media("backgroundImage", "Background image"),
-                dark(),
+                tone(),
             ],
             json!({"ranks": [{"heading": "10", "subheading": "years"}, {"heading": "250", "subheading": "projects"}]}),
         ),
@@ -306,7 +477,7 @@ pub fn schemas() -> Vec<KindSchema> {
                         number("stars", "Stars (1 to 5)"),
                     ],
                 ),
-                dark(),
+                tone(),
             ],
             json!({"reviews": [{"text": "A kind word from a customer.", "author": "Name", "stars": 5}]}),
         ),
@@ -344,7 +515,7 @@ pub fn schemas() -> Vec<KindSchema> {
                         number("height", "Height (px)"),
                     ],
                 ),
-                dark(),
+                tone(),
             ],
             json!({"images": []}),
         ),

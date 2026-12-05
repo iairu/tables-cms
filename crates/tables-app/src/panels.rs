@@ -9,7 +9,7 @@ use tables_site::seo::Severity;
 use crate::editor::{upload_uri, Action, Editor, UploadTarget, View};
 use crate::inspector::{caption, committed_line, hint, label, length, media, small_button};
 use crate::rich::{self, Style};
-use crate::theme::{body, mono, semi, site, PAL};
+use crate::theme::{body, mono, semi, site, SitePal, PAL};
 
 fn patch(key: &str, value: Value) -> Map<String, Value> {
     Map::from_iter([(key.to_string(), value)])
@@ -256,8 +256,11 @@ fn article_form(ui: &mut Ui, editor: &Editor, article: &BlogArticle, actions: &m
 
 /// The article as its page will read, drawn natively.
 fn article_page(ui: &mut Ui, editor: &Editor, article: &BlogArticle) {
+    site::set(crate::theme::SitePal::of(
+        &editor.snap.project.settings.theme,
+    ));
     Frame::new()
-        .fill(site::BG)
+        .fill(site::bg())
         .inner_margin(Margin::same(24))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -275,11 +278,11 @@ fn article_page(ui: &mut Ui, editor: &Editor, article: &BlogArticle) {
                 egui::Image::from_uri(uri).paint_at(ui, rect);
                 ui.add_space(14.0);
             }
-            let heading = Style::new(26.0, site::TEXT).heading();
+            let heading = Style::new(26.0, site::text()).heading();
             paint(
                 ui,
                 rich::layout_plain(&article.title, &heading, width),
-                site::TEXT,
+                site::text(),
             );
             ui.add_space(6.0);
             let date = tables_site::text::iso_date(tables_site::blog::published_at(article));
@@ -292,19 +295,23 @@ fn article_page(ui: &mut Ui, editor: &Editor, article: &BlogArticle) {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("  ·  ");
-            let small = Style::new(12.0, site::MUTED);
-            paint(ui, rich::layout_plain(&byline, &small, width), site::MUTED);
+            let small = Style::new(12.0, site::muted());
+            paint(
+                ui,
+                rich::layout_plain(&byline, &small, width),
+                site::muted(),
+            );
             ui.add_space(14.0);
-            let text = Style::new(14.5, site::TEXT).link(site::ACCENT);
+            let text = Style::new(14.5, site::text()).link(site::accent());
             let html = tables_site::blog::markdown(&article.content);
             if article.content.trim().is_empty() {
                 paint(
                     ui,
                     rich::layout_plain("The article has no text yet.", &small, width),
-                    site::MUTED,
+                    site::muted(),
                 );
             } else {
-                paint(ui, rich::layout(&html, &text, width), site::TEXT);
+                paint(ui, rich::layout(&html, &text, width), site::text());
             }
         });
 }
@@ -726,6 +733,9 @@ fn settings(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
         }
 
         ui.add_space(16.0);
+        branding(ui, editor, actions);
+
+        ui.add_space(16.0);
         caption(ui, "Languages");
         hint(
             ui,
@@ -886,6 +896,155 @@ fn settings(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
             }
         }
     });
+}
+
+/// The site's colours and fonts.
+fn branding(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
+    let theme = &editor.snap.project.settings.theme;
+    let shown = SitePal::of(theme);
+    let store = |actions: &mut Vec<Action>, key: &str, next: &tables_core::Theme, typing: bool| {
+        let op = Op::UpdateSettings {
+            patch: patch("theme", serde_json::to_value(next).unwrap_or(Value::Null)),
+        };
+        actions.push(if typing {
+            Action::Type(op, format!("theme:{key}"))
+        } else {
+            Action::Apply(op)
+        });
+    };
+    caption(ui, "Branding");
+    hint(
+        ui,
+        "The colours and fonts of the whole site. Each section then takes the page's colours or one of the tones: soft, light, dark or accent. A colour left empty keeps its default.",
+    );
+    ui.add_space(4.0);
+    type Slot = fn(&mut tables_core::Theme) -> &mut String;
+    let colours: [(&str, &str, Color32, Slot); 11] = [
+        ("background", "Page background", shown.bg, |t| {
+            &mut t.background
+        }),
+        ("text", "Text", shown.text, |t| &mut t.text),
+        ("muted", "Secondary text", shown.muted, |t| &mut t.muted),
+        ("surface", "Soft sections and cards", shown.surface, |t| {
+            &mut t.surface
+        }),
+        ("border", "Lines", shown.border, |t| &mut t.border),
+        ("accent", "Accent: buttons and links", shown.accent, |t| {
+            &mut t.accent
+        }),
+        ("accentText", "Text on the accent", shown.accent_text, |t| {
+            &mut t.accent_text
+        }),
+        ("lightBackground", "Light sections", shown.light_bg, |t| {
+            &mut t.light_background
+        }),
+        (
+            "lightText",
+            "Text on light sections",
+            shown.light_text,
+            |t| &mut t.light_text,
+        ),
+        ("darkBackground", "Dark sections", shown.dark_bg, |t| {
+            &mut t.dark_background
+        }),
+        ("darkText", "Text on dark sections", shown.dark_text, |t| {
+            &mut t.dark_text
+        }),
+    ];
+    egui::Grid::new("colours")
+        .num_columns(2)
+        .spacing(vec2(12.0, 4.0))
+        .show(ui, |ui| {
+            for (key, name, current, slot) in colours {
+                label(ui, name);
+                ui.horizontal(|ui| {
+                    let mut next = theme.clone();
+                    let stored = slot(&mut next).clone();
+                    let mut colour = current;
+                    if ui.color_edit_button_srgba(&mut colour).changed() {
+                        *slot(&mut next) = crate::theme::to_hex(colour);
+                        store(actions, key, &next, true);
+                    }
+                    let mut buffer = stored.clone();
+                    let edit = TextEdit::singleline(&mut buffer)
+                        .hint_text(crate::theme::to_hex(current))
+                        .desired_width(100.0);
+                    if ui.add(edit).changed() {
+                        *slot(&mut next) = buffer;
+                        store(actions, key, &next, true);
+                    }
+                    if !stored.is_empty() && small_button(ui, "Clear").clicked() {
+                        slot(&mut next).clear();
+                        store(actions, key, &next, false);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    const FACES: [(&str, &str); 4] = [
+        ("", "Sans-serif (default)"),
+        ("Georgia, \"Times New Roman\", serif", "Serif"),
+        (
+            "\"Segoe UI\", Roboto, Helvetica, Arial, sans-serif",
+            "Sans-serif, neutral",
+        ),
+        ("ui-monospace, Consolas, monospace", "Monospace"),
+    ];
+    let fonts: [(&str, &str, Slot); 2] = [
+        ("headingFont", "Font of headings", |t| &mut t.heading_font),
+        ("bodyFont", "Font of text", |t| &mut t.body_font),
+    ];
+    for (key, name, slot) in fonts {
+        label(ui, name);
+        let mut next = theme.clone();
+        let stored = slot(&mut next).clone();
+        ui.horizontal(|ui| {
+            let chosen = FACES
+                .iter()
+                .find(|(stack, _)| *stack == stored)
+                .map_or("Your own", |(_, name)| *name);
+            egui::ComboBox::from_id_salt(key)
+                .width(190.0)
+                .selected_text(chosen)
+                .show_ui(ui, |ui| {
+                    for (stack, name) in FACES {
+                        if ui.selectable_label(stored == stack, name).clicked() && stored != stack {
+                            let mut next = theme.clone();
+                            *slot(&mut next) = stack.to_string();
+                            store(actions, key, &next, false);
+                        }
+                    }
+                });
+            let mut buffer = stored.clone();
+            let edit = TextEdit::singleline(&mut buffer)
+                .hint_text("or a CSS font stack")
+                .desired_width(f32::INFINITY);
+            if ui.add(edit).changed() {
+                *slot(&mut next) = buffer;
+                store(actions, key, &next, true);
+            }
+        });
+    }
+    hint(
+        ui,
+        "Fonts are named, not embedded: visitors see a font they have, or the next in the list. The editor shows a serif or a sans-serif face accordingly.",
+    );
+    ui.add_space(4.0);
+    label(ui, "Roundness of buttons and cards (pixels)");
+    let mut radius = shown.radius;
+    if ui
+        .add(
+            egui::DragValue::new(&mut radius)
+                .range(0.0..=40.0)
+                .speed(0.2),
+        )
+        .changed()
+    {
+        let mut next = theme.clone();
+        next.radius = format!("{}", radius.round() as u32);
+        store(actions, "radius", &next, true);
+    }
 }
 
 // History.

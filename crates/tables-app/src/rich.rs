@@ -62,9 +62,10 @@ fn bare(html: &str) -> Option<String> {
     while let Some(at) = rest.find('<') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let tag = ["<br>", "<br/>", "<br />"]
-            .iter()
-            .find(|tag| rest.len() >= tag.len() && rest[..tag.len()].eq_ignore_ascii_case(tag))?;
+        let tag = ["<br>", "<br/>", "<br />"].iter().find(|tag| {
+            rest.get(..tag.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(tag))
+        })?;
         out.push('\n');
         rest = &rest[tag.len()..];
     }
@@ -127,6 +128,8 @@ pub struct Style {
     pub italic: bool,
     pub upper: bool,
     pub underline: bool,
+    /// Set in the heading face of the site rather than the body face.
+    pub is_heading: bool,
     pub color: Color32,
     pub link: Color32,
     pub align: Align,
@@ -141,6 +144,7 @@ impl Style {
             italic: false,
             upper: false,
             underline: false,
+            is_heading: false,
             color,
             link: color,
             align: Align::Min,
@@ -165,6 +169,7 @@ impl Style {
 
     pub fn heading(mut self) -> Self {
         self.bold = true;
+        self.is_heading = true;
         self.line_height = 1.15;
         self
     }
@@ -179,11 +184,20 @@ impl Style {
         self
     }
 
+    fn serif(&self) -> bool {
+        let pal = crate::theme::site::pal();
+        if self.is_heading {
+            pal.heading_serif
+        } else {
+            pal.body_serif
+        }
+    }
+
     fn format(&self, bold: bool, italic: bool, link: bool, scale: f32) -> TextFormat {
         let size = self.size * scale;
         let color = if link { self.link } else { self.color };
         TextFormat {
-            font_id: site_font(size, self.bold || bold),
+            font_id: site_font(size, self.bold || bold, self.serif()),
             color,
             italics: self.italic || italic,
             underline: if link || self.underline {
