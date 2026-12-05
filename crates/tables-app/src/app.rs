@@ -1,0 +1,937 @@
+//! The window: a bar across the top, pages and section kinds on the left,
+//! the page in the middle, the inspector on the right.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, vec2, Align, Color32, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
+    Sense, Stroke, Ui,
+};
+use tables_core::{Op, Project, ProjectFile, PROJECT_EXTENSION};
+use tables_site::schema;
+
+use crate::canvas::{self, Canvas};
+use crate::editor::{Action, Device, Editor};
+use crate::inspector::{self, caption, small_button};
+use crate::theme::{body, mono, semi, PAL};
+
+/// Projects opened lately, newest first.
+#[derive(Default)]
+struct Recent {
+    paths: Vec<PathBuf>,
+}
+
+impl Recent {
+    fn file() -> Option<PathBuf> {
+        Some(dirs::config_dir()?.join("tables-cms").join("recent.json"))
+    }
+
+    fn load() -> Self {
+        let paths = Self::file()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<Vec<PathBuf>>(&text).ok())
+            .unwrap_or_default();
+        Recent {
+            paths: paths.into_iter().filter(|path| path.exists()).collect(),
+        }
+    }
+
+    fn remember(&mut self, path: &Path) {
+        self.paths.retain(|known| known != path);
+        self.paths.insert(0, path.to_path_buf());
+        self.paths.truncate(8);
+        if let Some(file) = Self::file() {
+            if let Some(folder) = file.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            if let Ok(text) = serde_json::to_string_pretty(&self.paths) {
+                let _ = std::fs::write(file, text);
+            }
+        }
+    }
+}
+
+/// A picture of the window, taken once it has settled. Used by CI to keep
+/// an eye on the interface, and for documentation.
+struct Shot {
+    path: PathBuf,
+    frames: u32,
+    asked: bool,
+    done: Arc<AtomicBool>,
+}
+
+/// What to do on start, besides opening the window.
+#[derive(Default)]
+pub struct Options {
+    pub project: Option<PathBuf>,
+    /// Save a picture of the window here and quit.
+    pub screenshot: Option<PathBuf>,
+    /// Select this section of the first page (counted from 1).
+    pub select: Option<usize>,
+    pub device: Option<Device>,
+    /// Do not read or write the list of recent projects.
+    pub no_recent: bool,
+}
+
+pub struct App {
+    editor: Option<Editor>,
+    recent: Recent,
+    remember: bool,
+    new_name: String,
+    new_page: Option<String>,
+    problem: Option<String>,
+    shot: Option<Shot>,
+}
+
+impl App {
+    pub fn new(options: Options) -> Self {
+        let mut app = App {
+            editor: None,
+            recent: if options.no_recent {
+                Recent::default()
+            } else {
+                Recent::load()
+            },
+            remember: !options.no_recent,
+            new_name: String::new(),
+            new_page: None,
+            problem: None,
+            shot: options.screenshot.map(|path| Shot {
+                path,
+                frames: 0,
+                asked: false,
+                done: Arc::new(AtomicBool::new(false)),
+            }),
+        };
+        if let Some(path) = &options.project {
+            app.open(path);
+        }
+        if let Some(editor) = &mut app.editor {
+            if let Some(device) = options.device {
+                editor.device = device;
+            }
+            if let Some(number) = options.select {
+                editor.selected = editor
+                    .current_page()
+                    .and_then(|page| page.sections.get(number.saturating_sub(1)))
+                    .map(|section| section.id.clone());
+                editor.reveal = true;
+            }
+        }
+        app
+    }
+
+    pub fn open(&mut self, path: &Path) {
+        match Editor::open(path) {
+            Ok(editor) => {
+                if self.remember {
+                    let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                    self.recent.remember(&full);
+                }
+                self.editor = Some(editor);
+                self.problem = None;
+            }
+            Err(error) => self.problem = Some(format!("{}: {error}", path.display())),
+        }
+    }
+
+    fn create(&mut self, name: &str, path: &Path) {
+        let mut path = path.to_path_buf();
+        let named = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(PROJECT_EXTENSION) || n.ends_with(".json"));
+        if !named {
+            let stem = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("site")
+                .to_string();
+            path.set_file_name(format!("{stem}{PROJECT_EXTENSION}"));
+        }
+        let stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("site")
+            .trim_end_matches(PROJECT_EXTENSION)
+            .to_string();
+        let mut file = ProjectFile::new(&stem, Project::starter(name));
+        match file.save(&path) {
+            Ok(()) => self.open(&path),
+            Err(error) => self.problem = Some(error.to_string()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<&Editor> {
+        self.editor.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        self.editor.as_mut()
+    }
+
+    /// Draws one frame and applies what was asked for in it.
+    pub fn frame(&mut self, ui: &mut Ui) {
+        let Some(editor) = &self.editor else {
+            self.welcome(ui);
+            return;
+        };
+        // The preview server and other windows change nothing, but a file
+        // dialog can take a while: draw from what the workspace holds now.
+        let mut actions: Vec<Action> = Vec::new();
+        let mut close = false;
+
+        shortcuts(ui, editor, &mut actions);
+        top_bar(ui, editor, &mut actions, &mut close);
+        status_bar(ui, editor);
+        self.left_panel(ui, &mut actions);
+        let Some(editor) = &self.editor else { return };
+        egui::Panel::right("inspector")
+            .default_size(330.0)
+            .size_range(280.0..=520.0)
+            .frame(panel_frame())
+            .show(ui, |ui| inspector::show(ui, editor, &mut actions));
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(PAL.bg))
+            .show(ui, |ui| match editor.current_page() {
+                Some(page) => Canvas::new(
+                    &editor.snap.project,
+                    page,
+                    &editor.lang,
+                    editor.op_lang(),
+                    &editor.uploads_dir,
+                    editor.selected.as_deref(),
+                    editor.editing.as_ref(),
+                    editor.focus_editing,
+                    editor.reveal,
+                    editor.device,
+                    &mut actions,
+                )
+                .show(ui),
+                None => {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            RichText::new("This site has no pages. Add one on the left.")
+                                .color(PAL.text_soft),
+                        );
+                    });
+                }
+            });
+
+        if let Some(editor) = &mut self.editor {
+            editor.focus_editing = false;
+            editor.reveal = false;
+            for action in actions {
+                editor.apply(action);
+            }
+            if editor.current_status().is_some() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        if close {
+            self.editor = None;
+            self.new_page = None;
+        }
+    }
+
+    fn left_panel(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(editor) = &self.editor else { return };
+        let new_page = &mut self.new_page;
+        egui::Panel::left("pages")
+            .default_size(230.0)
+            .size_range(190.0..=360.0)
+            .frame(panel_frame())
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        pages_list(ui, editor, new_page, actions);
+                        ui.add_space(16.0);
+                        kinds_list(ui, editor, actions);
+                    });
+            });
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        let mut open: Option<PathBuf> = None;
+        let mut create: Option<(String, PathBuf)> = None;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(PAL.bg))
+            .show(ui, |ui| {
+                let width = 440.0_f32.min(ui.available_width() - 40.0);
+                let left = (ui.available_width() - width) / 2.0;
+                ui.add_space((ui.available_height() * 0.16).max(24.0));
+                ui.horizontal(|ui| {
+                    ui.add_space(left);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.label(RichText::new("TABLES CMS").font(semi(26.0)).color(PAL.text));
+                        ui.label(
+                            RichText::new("Build and edit your websites on this computer.")
+                                .font(body(13.5))
+                                .color(PAL.text_soft),
+                        );
+                        ui.add_space(24.0);
+
+                        caption(ui, "Open a site");
+                        if ui.button("Open a project file").clicked() {
+                            open = rfd::FileDialog::new()
+                                .set_title("Open a TABLES CMS project")
+                                .add_filter("TABLES CMS project", &["cms", "json"])
+                                .pick_file();
+                        }
+                        for path in &self.recent.paths {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or_default();
+                            let row = ui
+                                .add(
+                                    egui::Button::new(RichText::new(name).font(semi(12.5)))
+                                        .frame(false),
+                                )
+                                .on_hover_text(path.display().to_string());
+                            if row.clicked() {
+                                open = Some(path.clone());
+                            }
+                        }
+                        ui.add_space(24.0);
+
+                        caption(ui, "Start a new site");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.new_name)
+                                    .hint_text("Name of the site")
+                                    .desired_width(width - 130.0),
+                            );
+                            let ready = !self.new_name.trim().is_empty();
+                            if ui.add_enabled(ready, egui::Button::new("Create")).clicked() {
+                                let name = self.new_name.trim().to_string();
+                                let file =
+                                    format!("{}{PROJECT_EXTENSION}", tables_core::slugify(&name));
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_title("Where to keep the new site")
+                                    .set_file_name(file)
+                                    .save_file()
+                                {
+                                    create = Some((name, path));
+                                }
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "A site is one project file with an uploads folder beside it.",
+                            )
+                            .font(body(11.0))
+                            .color(PAL.text_faint),
+                        );
+
+                        if let Some(problem) = &self.problem {
+                            ui.add_space(16.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(problem).font(body(12.5)).color(PAL.danger),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                });
+            });
+        if let Some(path) = open {
+            self.open(&path);
+        }
+        if let Some((name, path)) = create {
+            self.create(&name, &path);
+        }
+    }
+}
+
+fn panel_frame() -> Frame {
+    Frame::new()
+        .fill(PAL.panel)
+        .inner_margin(Margin::symmetric(12, 10))
+}
+
+fn shortcuts(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
+    // While a field has the keyboard, the keys belong to the field.
+    if ui.ctx().memory(|memory| memory.focused().is_some()) {
+        return;
+    }
+    let redo = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    let redo_too = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+    let undo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+    ui.input_mut(|input| {
+        if input.consume_shortcut(&redo) || input.consume_shortcut(&redo_too) {
+            actions.push(Action::Redo);
+        } else if input.consume_shortcut(&undo) {
+            actions.push(Action::Undo);
+        }
+        if let (Some(section), Some(page)) = (&editor.selected, &editor.page) {
+            if input.key_pressed(Key::Delete) {
+                actions.push(Action::Apply(Op::DeleteSection {
+                    page: page.clone(),
+                    lang: editor.op_lang(),
+                    section: section.clone(),
+                }));
+            } else if input.key_pressed(Key::Escape) {
+                actions.push(Action::Select(None));
+            }
+        }
+    });
+}
+
+/// A row of choices, one of which is on.
+fn segments<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)]) -> Option<T> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (value, name) in options {
+            let on = *value == current;
+            let galley = ui.painter().layout_no_wrap(
+                (*name).to_string(),
+                semi(11.5),
+                if on { PAL.accent_text } else { PAL.text_soft },
+            );
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(galley.size().x + 20.0, 24.0), Sense::click());
+            let fill = if on {
+                PAL.accent
+            } else if response.hovered() {
+                PAL.raised
+            } else {
+                PAL.panel
+            };
+            ui.painter().rect_filled(rect, 0.0, fill);
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, if on { PAL.accent } else { PAL.line }),
+                egui::StrokeKind::Inside,
+            );
+            let colour = if on { PAL.accent_text } else { PAL.text_soft };
+            ui.painter()
+                .galley(rect.center() - galley.size() / 2.0, galley, colour);
+            if response.clicked() && !on {
+                chosen = Some(*value);
+            }
+        }
+    });
+    chosen
+}
+
+fn top_bar(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>, close: &mut bool) {
+    let snap = &editor.snap;
+    egui::Panel::top("bar")
+        .exact_size(46.0)
+        .frame(
+            Frame::new()
+                .fill(PAL.panel)
+                .inner_margin(Margin::symmetric(12, 0)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("TABLES").font(semi(13.0)).color(PAL.text))
+                            .frame(false),
+                    )
+                    .on_hover_text("Close this site and choose another")
+                    .clicked()
+                {
+                    *close = true;
+                }
+                ui.label(
+                    RichText::new(tables_site::seo::site_name(&snap.project))
+                        .font(body(13.0))
+                        .color(PAL.text_soft),
+                );
+                let (state, colour) = if !snap.ever_published {
+                    ("Not published yet", PAL.text_faint)
+                } else if snap.unpublished {
+                    ("Unpublished changes", PAL.warn)
+                } else {
+                    ("Published", PAL.ok)
+                };
+                ui.label(
+                    RichText::new(state.to_uppercase())
+                        .font(mono(10.0))
+                        .color(colour),
+                );
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let publish = egui::Button::new(
+                        RichText::new("Publish")
+                            .font(semi(12.5))
+                            .color(PAL.accent_text),
+                    )
+                    .fill(PAL.accent);
+                    if ui
+                        .add_enabled(snap.unpublished || !snap.ever_published, publish)
+                        .on_hover_text(format!(
+                            "Write the finished site to {}",
+                            editor.out_dir.display()
+                        ))
+                        .clicked()
+                    {
+                        actions.push(Action::Publish);
+                    }
+                    if ui
+                        .button("Preview in browser")
+                        .on_hover_text(
+                            "Open the site as it will be, before publishing. It follows your changes.",
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::OpenPreview);
+                    }
+                    if ui
+                        .add_enabled(
+                            snap.ever_published && snap.unpublished,
+                            egui::Button::new("Discard changes"),
+                        )
+                        .on_hover_text("Go back to the published version. Undo brings the changes back.")
+                        .clicked()
+                    {
+                        actions.push(Action::Discard);
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add_enabled(snap.can_redo, egui::Button::new("Redo"))
+                        .clicked()
+                    {
+                        actions.push(Action::Redo);
+                    }
+                    if ui
+                        .add_enabled(snap.can_undo, egui::Button::new("Undo"))
+                        .clicked()
+                    {
+                        actions.push(Action::Undo);
+                    }
+                    ui.add_space(8.0);
+                    let languages = tables_site::routes::languages(&snap.project);
+                    if languages.len() > 1 {
+                        let options: Vec<(usize, &str)> = languages
+                            .iter()
+                            .enumerate()
+                            .map(|(index, code)| (index, code.as_str()))
+                            .collect();
+                        let current = languages
+                            .iter()
+                            .position(|code| code == &editor.lang)
+                            .unwrap_or(0);
+                        if let Some(index) = segments(ui, current, &options) {
+                            actions.push(Action::SetLanguage(languages[index].clone()));
+                        }
+                        ui.add_space(8.0);
+                    }
+                    let devices: Vec<(Device, &str)> = Device::ALL
+                        .iter()
+                        .map(|device| (*device, device.label()))
+                        .collect();
+                    if let Some(device) = segments(ui, editor.device, &devices) {
+                        actions.push(Action::SetDevice(device));
+                    }
+                });
+            });
+        });
+}
+
+fn status_bar(ui: &mut Ui, editor: &Editor) {
+    egui::Panel::bottom("status")
+        .exact_size(24.0)
+        .frame(
+            Frame::new()
+                .fill(PAL.bg)
+                .inner_margin(Margin::symmetric(12, 0)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                match editor.current_status() {
+                    Some(status) => {
+                        let colour = if status.error {
+                            PAL.danger
+                        } else {
+                            PAL.text_soft
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&status.text).font(body(11.5)).color(colour),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("Every change is saved as you make it.")
+                                .font(body(11.5))
+                                .color(PAL.text_faint),
+                        );
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(editor.path.display().to_string())
+                                .font(mono(10.0))
+                                .color(PAL.text_faint),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        });
+}
+
+/// A row that is chosen by clicking anywhere on it.
+fn row(ui: &mut Ui, text: &str, note: &str, on: bool) -> egui::Response {
+    let height = 26.0;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let fill = if on {
+        PAL.accent.gamma_multiply(0.22)
+    } else if response.hovered() {
+        PAL.raised
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 0.0, fill);
+    if on {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.min, vec2(2.0, height)),
+            0.0,
+            PAL.accent,
+        );
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let note_width = if note.is_empty() {
+        0.0
+    } else {
+        let galley = painter.layout_no_wrap(note.to_uppercase(), mono(9.5), PAL.text_faint);
+        let width = galley.size().x;
+        painter.galley(
+            egui::pos2(
+                rect.right() - width - 8.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            PAL.text_faint,
+        );
+        width + 12.0
+    };
+    painter
+        .with_clip_rect(rect.with_max_x(rect.right() - note_width))
+        .text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            if on { semi(12.5) } else { body(12.5) },
+            if on { PAL.text } else { PAL.text_soft },
+        );
+    response
+}
+
+fn pages_list(
+    ui: &mut Ui,
+    editor: &Editor,
+    new_page: &mut Option<String>,
+    actions: &mut Vec<Action>,
+) {
+    let project = &editor.snap.project;
+    ui.spacing_mut().item_spacing.y = 1.0;
+    caption(ui, "Pages");
+    ui.add_space(4.0);
+    let home = tables_site::routes::home_page(project).map(|page| page.id.as_str());
+    let count = project.pages.len();
+    for (index, page) in project.pages.iter().enumerate() {
+        let open = editor.page.as_deref() == Some(page.id.as_str());
+        let note = if home == Some(page.id.as_str()) {
+            "Home"
+        } else if !page.in_menu() {
+            "Hidden"
+        } else {
+            ""
+        };
+        let response = row(ui, page.title_in(&editor.lang), note, open);
+        if response.clicked() {
+            actions.push(Action::SelectPage(page.id.clone()));
+            actions.push(Action::Select(None));
+        }
+        response.context_menu(|ui| {
+            if ui
+                .add_enabled(index > 0, egui::Button::new("Move up"))
+                .clicked()
+            {
+                actions.push(Action::Apply(Op::MovePage {
+                    id: page.id.clone(),
+                    index: index - 1,
+                }));
+                ui.close();
+            }
+            if ui
+                .add_enabled(index + 1 < count, egui::Button::new("Move down"))
+                .clicked()
+            {
+                actions.push(Action::Apply(Op::MovePage {
+                    id: page.id.clone(),
+                    index: index + 1,
+                }));
+                ui.close();
+            }
+            if ui.button("Duplicate").clicked() {
+                actions.push(Action::Apply(Op::DuplicatePage {
+                    id: page.id.clone(),
+                }));
+                ui.close();
+            }
+        });
+    }
+    ui.add_space(6.0);
+    match new_page {
+        Some(title) => {
+            let response = ui.add(
+                egui::TextEdit::singleline(title)
+                    .hint_text("Title of the new page")
+                    .desired_width(f32::INFINITY),
+            );
+            if !response.has_focus() && !response.lost_focus() {
+                response.request_focus();
+            }
+            let entered = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            let mut done = false;
+            ui.horizontal(|ui| {
+                let ready = !title.trim().is_empty();
+                if (ui
+                    .add_enabled(ready, |ui: &mut Ui| small_button(ui, "Add"))
+                    .clicked()
+                    || entered)
+                    && ready
+                {
+                    actions.push(Action::Apply(Op::AddPage {
+                        title: title.trim().to_string(),
+                        slug: None,
+                        index: None,
+                    }));
+                    done = true;
+                }
+                if small_button(ui, "Cancel").clicked() {
+                    done = true;
+                }
+            });
+            if done {
+                *new_page = None;
+            }
+        }
+        None => {
+            if small_button(ui, "Add a page").clicked() {
+                *new_page = Some(String::new());
+            }
+        }
+    }
+    ui.add_space(2.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new("Right-click a page to move or duplicate it.")
+                .font(body(11.0))
+                .color(PAL.text_faint),
+        )
+        .wrap()
+        .selectable(false),
+    );
+}
+
+/// The kinds of section there are. A click adds one below the selected
+/// section, or at the end of the page.
+fn kinds_list(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
+    let Some(page) = editor.current_page() else {
+        return;
+    };
+    caption(ui, "Add a section");
+    ui.add_space(4.0);
+    let sections = page.sections_in(&editor.lang);
+    let index = editor
+        .selected
+        .as_ref()
+        .and_then(|id| sections.iter().position(|section| &section.id == id))
+        .map(|position| position + 1);
+    for kind in schema::schemas() {
+        let response = row(ui, kind.label, "", false).on_hover_text(kind.description);
+        if response.clicked() {
+            actions.push(canvas::add_section(
+                &page.id,
+                editor.op_lang(),
+                &kind,
+                index,
+            ));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+
+        if let Some(shot) = &mut self.shot {
+            shot.frames += 1;
+            if shot.done.load(Ordering::Relaxed) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if shot.frames > 12 && !shot.asked {
+                shot.asked = true;
+                let (path, done) = (shot.path.clone(), shot.done.clone());
+                let callback =
+                    egui::ScreenshotCallback::new(move |image: Arc<egui::ColorImage>| {
+                        let [width, height] = image.resolution();
+                        let saved = image::save_buffer(
+                            &path,
+                            image.as_raw(),
+                            width as u32,
+                            height as u32,
+                            image::ColorType::Rgba8,
+                        );
+                        if let Err(error) = saved {
+                            eprintln!("The screenshot was not saved: {error}");
+                        }
+                        done.store(true, Ordering::Relaxed);
+                    });
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::tests::demo;
+    use eframe::egui::{pos2, Context, RawInput, Rect};
+
+    fn app_with(editor: Editor) -> App {
+        let mut app = App::new(Options {
+            no_recent: true,
+            ..Options::default()
+        });
+        app.editor = Some(editor);
+        app
+    }
+
+    fn context() -> Context {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        ctx
+    }
+
+    fn draw(ctx: &Context, app: &mut App, width: f32) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 900.0))),
+            ..RawInput::default()
+        };
+        // Twice: some of the layout settles on the second frame.
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| app.frame(ui));
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_welcome_screen_draws() {
+        let mut app = App::new(Options {
+            no_recent: true,
+            ..Options::default()
+        });
+        draw(&context(), &mut app, 1280.0);
+        assert!(app.editor().is_none());
+    }
+
+    #[test]
+    fn every_section_kind_draws_on_every_device() {
+        let (_dir, editor) = demo();
+        let mut app = app_with(editor);
+        let ctx = context();
+        for device in Device::ALL {
+            app.editor_mut().unwrap().device = device;
+            for width in [1440.0, 900.0, 640.0] {
+                draw(&ctx, &mut app, width);
+            }
+        }
+    }
+
+    #[test]
+    fn every_section_draws_selected_with_its_form() {
+        let (_dir, editor) = demo();
+        let ids: Vec<String> = editor
+            .current_page()
+            .unwrap()
+            .sections
+            .iter()
+            .map(|section| section.id.clone())
+            .collect();
+        assert_eq!(ids.len(), schema::schemas().len());
+        let mut app = app_with(editor);
+        let ctx = context();
+        for id in ids {
+            app.editor_mut().unwrap().apply(Action::Select(Some(id)));
+            draw(&ctx, &mut app, 1440.0);
+        }
+    }
+
+    #[test]
+    fn text_being_typed_draws() {
+        let (_dir, editor) = demo();
+        let section = editor.current_page().unwrap().sections[0].clone();
+        let mut app = app_with(editor);
+        app.editor_mut().unwrap().apply(Action::Edit(
+            section.id.clone(),
+            crate::editor::FieldPath::top("heading"),
+        ));
+        draw(&context(), &mut app, 1440.0);
+        let editor = app.editor().unwrap();
+        assert_eq!(editor.selected.as_deref(), Some(section.id.as_str()));
+        assert!(!editor.focus_editing, "focus is asked for once");
+    }
+
+    #[test]
+    fn an_empty_site_and_an_empty_page_draw() {
+        let (_dir, mut editor) = demo();
+        let pages: Vec<String> = editor
+            .snap
+            .project
+            .pages
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        editor.apply(Action::SelectPage(pages[1].clone()));
+        let mut app = app_with(editor);
+        let ctx = context();
+        draw(&ctx, &mut app, 1280.0);
+        for id in pages {
+            app.editor_mut()
+                .unwrap()
+                .apply(Action::Apply(Op::DeletePage { id }));
+        }
+        draw(&ctx, &mut app, 1280.0);
+        assert!(app.editor().unwrap().current_page().is_none());
+    }
+
+    #[test]
+    fn a_new_site_is_created_and_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Options {
+            no_recent: true,
+            ..Options::default()
+        });
+        app.create("Ľuba Struková", &dir.path().join("luba"));
+        let editor = app.editor().expect("opened");
+        assert!(editor.path.ends_with(format!("luba{PROJECT_EXTENSION}")));
+        assert_eq!(editor.snap.project.settings.site_name, "Ľuba Struková");
+        app.open(&dir.path().join("missing.json.cms"));
+        assert!(app.problem.is_some());
+    }
+}

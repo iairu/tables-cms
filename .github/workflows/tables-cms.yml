@@ -73,6 +73,31 @@ jobs:
           curl -fs http://127.0.0.1:4700/ | grep -q "<title>CI demo</title>"
           curl -fs http://127.0.0.1:4700/assets/site.css > /dev/null
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4700/missing/)" = 404
+      - name: Install what a window needs (virtual display, OpenGL, fonts)
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          xvfb libxkbcommon-x11-0 libegl1 libgl1-mesa-dri fonts-dejavu-core
+      - name: Open the editor in a real window
+        run: |
+          cargo build --locked -p tables-app
+          site="$RUNNER_TEMP/editor"
+          mkdir -p "$site" target/shots
+          target/debug/tables new "$site/demo.json.cms" --name "CI demo"
+          shot() {
+            name="$1"; shift
+            env "$@" TABLES_SCREENSHOT="target/shots/$name.png" \
+              timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" target/debug/tables-cms "$site/demo.json.cms"
+            test -s "target/shots/$name.png"
+          }
+          shot page
+          shot phone TABLES_DEVICE=phone
+          TABLES_SCREENSHOT=target/shots/welcome.png \
+            timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" target/debug/tables-cms
+          test -s target/shots/welcome.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor-screenshots
+          path: target/shots
 
   build:
     name: Build (${{ matrix.name }})
@@ -85,17 +110,17 @@ jobs:
           - name: Linux
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            binary: tables
+            exe: ''
           - name: Windows
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            binary: tables.exe
+            exe: '.exe'
           # macOS is switched off until it has been tried on a real Mac. To
           # bring it back, uncomment this entry.
           # - name: macOS (Apple silicon)
           #   os: macos-latest
           #   target: aarch64-apple-darwin
-          #   binary: tables
+          #   exe: ''
     defaults:
       run:
         shell: bash
@@ -123,14 +148,15 @@ jobs:
         run: cargo test --release --locked --workspace --target ${{ matrix.target }}
       - name: Run the built binary
         run: |
-          bin="target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          bin="target/${{ matrix.target }}/release/tables${{ matrix.exe }}"
           "$bin" --version
           "$bin" new "$RUNNER_TEMP/smoke.json.cms" --name "Smoke test"
           "$bin" info "$RUNNER_TEMP/smoke.json.cms"
       - name: Collect the binary
         run: |
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/
+          cp "target/${{ matrix.target }}/release/tables${{ matrix.exe }}" dist/
+          cp "target/${{ matrix.target }}/release/tables-cms${{ matrix.exe }}" dist/
           cp LICENSE dist/
       - uses: actions/upload-artifact@v4
         with:
