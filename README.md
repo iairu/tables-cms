@@ -12,10 +12,32 @@ TABLES CMS is a fast offline-first, macOS-native Content Management System built
 
 The application functions as a local environment for managing structured data, creating dynamic landing pages, and handling complex extensions (such as Rental management or Pedigree tracking), with seamless deployment capabilities to Vercel.
 
-## Run
+## Rust rewrite (in progress)
+
+TABLES CMS is being rewritten in Rust as a visual editor for static sites. The
+Rust code is a Cargo workspace at the repository root:
+
+| Crate | What it is |
+| --- | --- |
+| `crates/tables-core` | The project data model, project files (`.json.cms`) and reading of files from the earlier versions. Pure data and functions: no network, no processes. |
+| `crates/tables-cli` | The `tables` command. |
+
+Still to come as separate crates on top of the core: the static site generator
+with built-in SEO, and the local editor server with its preview mode.
 
 ```
-git clone https://github.com/iairu/tables-cms
+cargo run -p tables-cli -- new my-site.json.cms --name "My site"
+cargo run -p tables-cli -- info my-site.json.cms
+cargo run -p tables-cli -- migrate old-project.json.cms
+cargo test --workspace
+```
+
+## Earlier versions
+
+`TABLES-TAURI` (Tauri and Svelte) and `TABLES-OLD.app` (Electron and Gatsby)
+stay in the repository until the Rust version covers their features.
+
+```
 cd tables-cms/TABLES-TAURI
 npm install
 npm run tauri:dev

@@ -1,0 +1,151 @@
+name: TABLES CMS
+
+# Formatting, lint, tests and release builds of the Rust workspace.
+#
+# A tag "v<version>" also publishes the built binaries as a GitHub release.
+# Nothing is published on an ordinary push.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rustfmt.toml'
+      - '.github/workflows/tables-cms.yml'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tables-cms-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Format, lint and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Only the Rust workspace: the earlier Electron and Tauri trees are not
+      # needed to build or test it.
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            /crates/
+            /Cargo.toml
+            /Cargo.lock
+            /rustfmt.toml
+            /LICENSE
+          sparse-checkout-cone-mode: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Unit and integration tests
+        run: cargo test --locked --workspace
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            binary: tables
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: tables.exe
+          # macOS is switched off until it has been tried on a real Mac. To
+          # bring it back, uncomment this entry.
+          # - name: macOS (Apple silicon)
+          #   os: macos-latest
+          #   target: aarch64-apple-darwin
+          #   binary: tables
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            /crates/
+            /Cargo.toml
+            /Cargo.lock
+            /rustfmt.toml
+            /LICENSE
+          sparse-checkout-cone-mode: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Tests on this platform
+        run: cargo test --release --locked --workspace --target ${{ matrix.target }}
+      - name: Run the built binary
+        run: |
+          bin="target/${{ matrix.target }}/release/${{ matrix.binary }}"
+          "$bin" --version
+          "$bin" new "$RUNNER_TEMP/smoke.json.cms" --name "Smoke test"
+          "$bin" info "$RUNNER_TEMP/smoke.json.cms"
+      - name: Collect the binary
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/
+          cp LICENSE dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tables-${{ matrix.target }}
+          if-no-files-found: error
+          path: dist
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Pack one archive per platform
+        run: |
+          mkdir release
+          for dir in artifacts/tables-*; do
+            (cd "$dir" && zip -r "../../release/$(basename "$dir").zip" .)
+          done
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" release/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "TABLES CMS ${GITHUB_REF_NAME#v}"
+          --notes "Binaries for Linux and Windows."
