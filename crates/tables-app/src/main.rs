@@ -5,8 +5,9 @@
 //!
 //! For checks and documentation, the window can take a picture of itself
 //! and quit: set `TABLES_SCREENSHOT` to where the picture goes, and
-//! optionally `TABLES_SELECT` (a section, counted from 1) and
-//! `TABLES_DEVICE` (`desktop`, `tablet`, `phone`).
+//! optionally `TABLES_SELECT` (a section, counted from 1), `TABLES_DEVICE`
+//! (`desktop`, `tablet`, `phone`) and `TABLES_VIEW` (`blog`, `files`,
+//! `tables`, `settings`, `history`, `review`).
 
 // No console window behind the editor on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -15,6 +16,7 @@ mod app;
 mod canvas;
 mod editor;
 mod inspector;
+mod panels;
 mod rich;
 mod theme;
 
@@ -23,7 +25,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use app::{App, Options};
-use editor::Device;
+use editor::{Device, View};
 
 fn options() -> Options {
     let screenshot = std::env::var_os("TABLES_SCREENSHOT").map(PathBuf::from);
@@ -36,6 +38,15 @@ fn options() -> Options {
             Ok("phone") => Some(Device::Phone),
             Ok("tablet") => Some(Device::Tablet),
             Ok("desktop") => Some(Device::Desktop),
+            _ => None,
+        },
+        view: match std::env::var("TABLES_VIEW").as_deref() {
+            Ok("blog") => Some(View::Blog),
+            Ok("files") => Some(View::Files),
+            Ok("tables") => Some(View::Tables),
+            Ok("settings") => Some(View::Settings),
+            Ok("history") => Some(View::History),
+            Ok("review") => Some(View::Review),
             _ => None,
         },
         // A picture is taken in CI; it leaves no trace in the user's files.

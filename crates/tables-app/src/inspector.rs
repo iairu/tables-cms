@@ -23,7 +23,7 @@ pub fn caption(ui: &mut Ui, text: &str) {
     );
 }
 
-fn hint(ui: &mut Ui, text: &str) {
+pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(RichText::new(text).font(body(11.0)).color(PAL.text_faint))
             .wrap()
@@ -31,7 +31,7 @@ fn hint(ui: &mut Ui, text: &str) {
     );
 }
 
-fn label(ui: &mut Ui, text: &str) {
+pub fn label(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(RichText::new(text).font(body(12.0)).color(PAL.text_soft))
             .wrap()
@@ -45,7 +45,7 @@ pub fn small_button(ui: &mut Ui, text: &str) -> egui::Response {
 
 /// A line of text that is stored when the keyboard leaves it, for values
 /// that are checked as a whole: a title, an address.
-fn committed_line(ui: &mut Ui, id: egui::Id, current: &str) -> Option<String> {
+pub fn committed_line(ui: &mut Ui, id: egui::Id, current: &str) -> Option<String> {
     let mut buffer: String = ui
         .data(|data| data.get_temp(id))
         .unwrap_or_else(|| current.to_string());
@@ -62,7 +62,7 @@ fn committed_line(ui: &mut Ui, id: egui::Id, current: &str) -> Option<String> {
     None
 }
 
-fn pick_file(images_only: bool) -> Option<std::path::PathBuf> {
+pub fn pick_file(images_only: bool) -> Option<std::path::PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_title("Choose a file");
     if images_only {
         dialog = dialog.add_filter(
@@ -75,7 +75,7 @@ fn pick_file(images_only: bool) -> Option<std::path::PathBuf> {
 
 /// A media address: a thumbnail, the address, and a button that copies a
 /// file into the project.
-fn media(
+pub fn media(
     ui: &mut Ui,
     editor: &Editor,
     value: &str,
@@ -407,7 +407,7 @@ fn section_form(ui: &mut Ui, editor: &Editor, section: &Section, actions: &mut V
 }
 
 /// A counter that turns to a warning past the length search engines show.
-fn length(ui: &mut Ui, text: &str, best: usize) {
+pub fn length(ui: &mut Ui, text: &str, best: usize) {
     let count = text.chars().count();
     let colour = if count > best {
         PAL.warn
