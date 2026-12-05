@@ -295,7 +295,10 @@ pub fn layout(html: &str, style: &Style, wrap_width: f32) -> LayoutJob {
                 push(&mut job, "\n", style.format(false, false, false, scale));
                 at_line_start = true;
             }
-            "p" | "div" | "ul" | "ol" | "blockquote" | "table" | "tr" => {
+            "td" | "th" if closing => {
+                push(&mut job, "    ", style.format(false, false, false, scale));
+            }
+            "p" | "div" | "ul" | "ol" | "blockquote" | "table" | "tr" | "pre" => {
                 pending_break = true;
                 at_line_start = true;
             }

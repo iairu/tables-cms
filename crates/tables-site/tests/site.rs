@@ -412,8 +412,8 @@ fn text_is_escaped_where_it_is_not_markup() {
     assert!(shows.contains("A &lt;b&gt; &amp; &quot;C&quot;"));
     assert_eq!(
         count(shows, "</script>"),
-        2,
-        "the site script and one structured data block"
+        3,
+        "the site script and two structured data blocks"
     );
 }
 
@@ -552,4 +552,177 @@ fn branding_and_the_wider_set_of_sections() {
 
     let plain = published(&sample());
     assert!(!plain.text("index.html").unwrap().contains("<style>:root"));
+}
+
+/// A site shaped like a portfolio with documentation: pages under pages,
+/// search, a full footer and the navigation sections.
+fn portfolio() -> Project {
+    let mut project = sample();
+    project.settings.search = true;
+    project.settings.footer.text = "A notebook.".into();
+    project.settings.footer.show_pages = true;
+    project.settings.footer.note = "No cookies.".into();
+    project.settings.footer.columns = vec![tables_core::FooterColumn {
+        heading: "Elsewhere".into(),
+        links: vec![
+            tables_core::FooterLink {
+                label: "GitHub".into(),
+                link: "https://github.com/x".into(),
+            },
+            tables_core::FooterLink::default(),
+        ],
+    }];
+    let mut projects = Page::new("Projects", "projects");
+    projects.sections = vec![
+        section(
+            "TitleSlide",
+            json!({"heading": "Projects", "breadcrumbs": true}),
+        ),
+        section(
+            "Finder",
+            json!({"items": [
+                       {"heading": "One", "text": "<p>First</p>", "tags": "Software, Rust", "link": "/projects/one/"},
+                       {"heading": "Two", "tags": "Hardware, Rust", "image": "/uploads/two.jpg"}],
+                   "groups": [{"label": "Field", "tags": "Software, Hardware, Unused", "hint": "Pick one."}]}),
+        ),
+    ];
+    let mut one = Page::new("One", "one");
+    one.parent = projects.id.clone();
+    one.sections = vec![
+        section(
+            "Split",
+            json!({"heading": "One", "breadcrumbs": true, "image": "/uploads/one.jpg", "alt": "One"}),
+        ),
+        section(
+            "Facts",
+            json!({"columns": [
+                {"label": "Fields", "tags": "Software, C & C++", "link": "/projects/"},
+                {"label": "Tools", "tags": "Blender"},
+                {"label": "Year", "tags": "2026", "asText": true}]}),
+        ),
+    ];
+    let mut guide = Page::new("Guide", "guide");
+    guide.parent = projects.id.clone();
+    guide.sections = vec![section(
+        "Doc",
+        json!({"markdown": "# Guide\n\nIntro.\n\n## Set up\n\nText.\n\n### Details\n\nMore.\n\n## Set up\n\nAgain.\n",
+               "sidebar": true, "pager": true, "breadcrumbs": true}),
+    )];
+    let mut map = Page::new("Map", "map");
+    map.sections = vec![section(
+        "SiteMap",
+        json!({"heading": "Map", "includeBlog": true}),
+    )];
+    project.pages.extend([projects, one, guide, map]);
+    project
+}
+
+#[test]
+fn pages_under_pages_get_nested_addresses_and_breadcrumbs() {
+    let site = published(&portfolio());
+    let one = site.text("projects/one/index.html").unwrap();
+    assert!(one.contains("<link rel=\"canonical\" href=\"https://example.com/projects/one/\">"));
+    assert!(one.contains(
+        "<nav class=\"crumbs\" aria-label=\"Breadcrumbs\"><ol><li><a href=\"/\">Home</a></li>\
+         <li><a href=\"/projects/\">Projects</a></li><li><span aria-current=\"page\">One</span></li></ol></nav>"
+    ));
+    assert!(one.contains("\"@type\":\"BreadcrumbList\""));
+    assert!(one.contains(
+        "\"item\":\"https://example.com/projects/one/\",\"name\":\"One\",\"position\":3"
+    ));
+    assert!(site
+        .text("sitemap.xml")
+        .unwrap()
+        .contains("https://example.com/projects/one/"));
+    let home = site.text("index.html").unwrap();
+    assert!(
+        !home.contains("BreadcrumbList"),
+        "the home page has no trail"
+    );
+}
+
+#[test]
+fn tag_columns_and_the_filtered_gallery() {
+    let site = published(&portfolio());
+    let one = site.text("projects/one/index.html").unwrap();
+    assert!(one.contains("<dt>Fields</dt><dd class=\"tag-row\"><a class=\"tag\" href=\"/projects/?tag=Software\">Software</a>"));
+    assert!(one.contains("href=\"/projects/?tag=C%20%26%20C%2B%2B\">C &amp; C++</a>"));
+    assert!(one.contains("<span class=\"tag\">Blender</span>"));
+    assert!(one.contains("<dd class=\"fact-text\">2026</dd>"));
+
+    let list = site.text("projects/index.html").unwrap();
+    assert!(list.contains("data-finder"));
+    assert!(list
+        .contains("<legend class=\"finder-label\">Field</legend><p class=\"hint\">Pick one.</p>"));
+    assert!(list.contains("value=\"Software\"><span>Software</span><i>1</i>"));
+    assert!(
+        !list.contains("Unused"),
+        "a tag no card carries is not offered"
+    );
+    assert!(list.contains("<legend class=\"finder-label\">Other</legend>"));
+    assert!(list.contains("value=\"Rust\"><span>Rust</span><i>2</i>"));
+    assert!(list.contains("data-tags=\"Software|Rust\" data-text=\"one first software rust\""));
+    assert_eq!(count(list, "<li class=\"card\""), 2);
+    let missing: Vec<_> = seo::audit(&portfolio())
+        .into_iter()
+        .filter(|finding| finding.message.contains("/uploads/two.jpg"))
+        .collect();
+    assert_eq!(
+        missing.len(),
+        1,
+        "a card picture without alternative text is reported"
+    );
+}
+
+#[test]
+fn documentation_has_contents_neighbours_and_a_pager() {
+    let site = published(&portfolio());
+    let guide = site.text("projects/guide/index.html").unwrap();
+    assert_eq!(count(guide, "<h1"), 1);
+    assert!(guide.contains("<h1 id=\"guide\">Guide</h1>"));
+    assert!(guide.contains("<h2 id=\"set-up\">Set up</h2>"));
+    assert!(guide.contains("<h2 id=\"set-up-2\">Set up</h2>"));
+    assert!(guide.contains("<li data-depth=\"0\"><a href=\"#set-up\">Set up</a></li>"));
+    assert!(guide.contains("<li data-depth=\"1\"><a href=\"#details\">Details</a></li>"));
+    assert!(guide.contains("<summary>Projects</summary>"));
+    assert!(guide.contains("<a href=\"/projects/guide/\" aria-current=\"page\">Guide</a>"));
+    assert!(guide.contains("<a class=\"prev\" href=\"/projects/one/\" rel=\"prev\">"));
+    assert!(!guide.contains("class=\"next\""));
+    assert!(guide.contains("<meta name=\"description\" content=\"Guide Intro."));
+}
+
+#[test]
+fn search_footer_and_site_map() {
+    let project = portfolio();
+    let site = published(&project);
+    let home = site.text("index.html").unwrap();
+    assert_eq!(
+        count(home, "data-search-open"),
+        2,
+        "in the header and in the footer"
+    );
+    assert!(home.contains("<dialog class=\"site-search\" id=\"site-search\" aria-label=\"Search\" data-index=\"/search.json\""));
+    assert!(home.contains("<p class=\"footer-text\">A notebook.</p>"));
+    assert!(home.contains("<h2>Pages</h2><ul><li><a href=\"/\">Home</a></li>"));
+    assert!(home.contains("<h2>Elsewhere</h2><ul><li><a href=\"https://github.com/x\" rel=\"noopener\">GitHub</a></li></ul>"));
+    assert!(home.contains("No cookies. · <a href=\"#content\">Back to top ↑</a>"));
+
+    let index: serde_json::Value = serde_json::from_str(site.text("search.json").unwrap()).unwrap();
+    let entries = index.as_array().unwrap();
+    let guide = entries
+        .iter()
+        .find(|entry| entry["u"] == "/projects/guide/")
+        .unwrap();
+    assert_eq!(guide["t"], "Guide");
+    assert!(guide["b"].as_str().unwrap().contains("Set up"));
+    assert!(entries.iter().all(|entry| entry["u"] != "/404.html"));
+
+    let map = site.text("map/index.html").unwrap();
+    assert!(map.contains(
+        "<a href=\"/projects/\">Projects</a><ul><li><a href=\"/projects/one/\">One</a></li>"
+    ));
+
+    let plain = published(&sample());
+    assert!(plain.text("search.json").is_none());
+    assert!(!plain.text("index.html").unwrap().contains("site-search"));
 }

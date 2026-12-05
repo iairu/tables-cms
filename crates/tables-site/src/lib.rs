@@ -20,6 +20,7 @@ pub mod i18n;
 pub mod layout;
 pub mod routes;
 pub mod schema;
+pub mod search;
 pub mod sections;
 pub mod seo;
 pub mod text;
@@ -136,7 +137,11 @@ pub fn build(project: &Project, options: &BuildOptions) -> Site {
         let meta = seo::meta_for(&ctx, route);
         let body = match &route.kind {
             RouteKind::Page(page) => {
-                let mut state = sections::PageState::default();
+                let mut state = sections::PageState {
+                    crumbs: routes::crumbs(project, route, ctx.lang),
+                    page_id: page.id.clone(),
+                    ..sections::PageState::default()
+                };
                 let sections =
                     sections::render_sections(&ctx, page.sections_in(ctx.lang), &mut state);
                 html! {
@@ -165,6 +170,14 @@ pub fn build(project: &Project, options: &BuildOptions) -> Site {
     if options.mode == Mode::Preview {
         let path = PREVIEW_JS_PATH.trim_start_matches('/').to_string();
         site.files.insert(path, PREVIEW_JS.as_bytes().to_vec());
+    }
+    if project.settings.search {
+        for lang in routes::languages(project) {
+            let path = layout::search_index_path(project, &lang);
+            let index = search::index(&all, &lang, options.mode);
+            site.files
+                .insert(path.trim_start_matches('/').to_string(), index.into_bytes());
+        }
     }
     site.files
         .insert("robots.txt".into(), seo::robots(project).into_bytes());

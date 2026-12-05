@@ -13,6 +13,7 @@ use eframe::egui::{
 };
 use serde_json::{Map, Value};
 use tables_core::{Op, Page, Project, Section};
+use tables_site::i18n::{t, Phrase};
 use tables_site::schema::{self, KindSchema};
 
 use crate::editor::{Action, Device, FieldPath};
@@ -815,6 +816,11 @@ impl<'a> Canvas<'a> {
                         this.picture(ui, &settings.site_logo, max, Align::Min);
                     });
                 }
+                if settings.search && !small {
+                    ui.add_space(this.rem(1.5));
+                    let width = (ui.available_width() * 0.4).clamp(this.px(160.0), this.px(400.0));
+                    this.search_box(ui, width, colours);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if small {
                         ui.label(
@@ -867,13 +873,141 @@ impl<'a> Canvas<'a> {
             pad: vec2(self.px(20.0), self.rem(2.0)),
             max_width: self.px(1160.0),
         };
+        let settings = &self.project.settings;
+        let footer = &settings.footer;
+        let full = !footer.is_default();
+        let colours = ink_for("");
+        let lang = self.lang;
         let rect = self.band(ui, band, |this, ui| {
             let name = tables_site::seo::site_name(this.project);
-            let style = Style::new(this.rem(0.875), site::muted());
-            let job = rich::layout_plain(&format!("© {name}"), &style, ui.available_width());
-            let galley = ui.painter().layout_job(job);
-            let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(rect.min, galley, site::muted());
+            let mut small = Style::new(this.rem(0.875), site::muted());
+            small.line_height = 1.6;
+            if full {
+                let mut columns: Vec<(String, Vec<String>)> = Vec::new();
+                if footer.show_pages {
+                    let home =
+                        tables_site::routes::home_page(this.project).map(|page| page.id.as_str());
+                    let mut links = vec![t(Phrase::Home, lang).to_string()];
+                    links.extend(
+                        this.project
+                            .pages
+                            .iter()
+                            .filter(|page| page.in_menu() && Some(page.id.as_str()) != home)
+                            .map(|page| page.title_in(lang).to_string()),
+                    );
+                    columns.push((t(Phrase::Pages, lang).to_string(), links));
+                }
+                for column in &footer.columns {
+                    let links: Vec<String> = column
+                        .links
+                        .iter()
+                        .filter(|link| !link.label.is_empty())
+                        .map(|link| link.label.clone())
+                        .collect();
+                    if !links.is_empty() {
+                        columns.push((column.heading.clone(), links));
+                    }
+                }
+                let about = |this: &mut Self, ui: &mut Ui| {
+                    let title = Style::new(this.rem(1.5), colours.text).heading();
+                    if settings.site_logo.is_empty() || this.uri(&settings.site_logo).is_none() {
+                        this.line(ui, name, &title);
+                    } else {
+                        let max = vec2(this.px(220.0), this.px(40.0));
+                        this.picture(ui, &settings.site_logo, max, Align::Min);
+                    }
+                    ui.add_space(this.rem(0.75));
+                    if !footer.text.is_empty() {
+                        let width = ui.available_width().min(this.rem(20.0));
+                        let job = rich::layout_plain(&footer.text, &small, width);
+                        let galley = ui.painter().layout_job(job);
+                        let (rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), galley.size().y),
+                            Sense::hover(),
+                        );
+                        ui.painter().galley(rect.min, galley, site::muted());
+                        ui.add_space(this.rem(1.0));
+                    }
+                    if settings.search {
+                        let width = ui.available_width().min(this.px(350.0));
+                        this.search_box(ui, width, colours);
+                        ui.add_space(this.rem(1.0));
+                    }
+                    if !footer.email.is_empty() {
+                        let mut link = Style::new(this.rem(0.875), colours.link);
+                        link.underline = true;
+                        this.line(ui, &footer.email, &link);
+                    }
+                };
+                let map = |this: &mut Self, ui: &mut Ui| {
+                    if columns.is_empty() {
+                        return;
+                    }
+                    let per_row = if this.small() {
+                        2
+                    } else {
+                        columns.len().min(4)
+                    };
+                    let gap = this.rem(1.25);
+                    let width =
+                        (ui.available_width() - gap * (per_row as f32 - 1.0)) / per_row as f32;
+                    for (row_index, row) in columns.chunks(per_row).enumerate() {
+                        let widths = vec![Some(width); row.len()];
+                        let salt = format!("footer-row{row_index}");
+                        this.side_by_side(ui, &salt, &widths, gap, |this, ui, column| {
+                            let (heading, links) = &row[column];
+                            let mut head = Style::new(this.rem(1.0), colours.text).bold();
+                            head.line_height = 1.5;
+                            if !heading.is_empty() {
+                                this.line(ui, heading, &head);
+                                ui.add_space(this.rem(0.4));
+                            }
+                            for link in links {
+                                this.line(ui, link, &small);
+                            }
+                        });
+                        ui.add_space(gap);
+                    }
+                };
+                if this.small() {
+                    about(this, ui);
+                    ui.add_space(this.rem(1.5));
+                    map(this, ui);
+                } else {
+                    let widths = [Some(this.px(300.0)), None];
+                    let gap = this.rem(2.0);
+                    this.side_by_side(ui, "footer", &widths, gap, |this, ui, column| {
+                        if column == 0 {
+                            about(this, ui);
+                        } else {
+                            map(this, ui);
+                        }
+                    });
+                }
+                ui.add_space(this.rem(1.5));
+                let line = ui.available_rect_before_wrap();
+                ui.painter()
+                    .hline(line.x_range(), line.top(), Stroke::new(1.0, site::border()));
+                ui.add_space(this.rem(1.25));
+            }
+            let at = this.line(ui, &format!("© {name}"), &small);
+            if full {
+                let top = format!("{} ↑", t(Phrase::BackToTop, lang));
+                let note = if footer.note.is_empty() {
+                    top
+                } else {
+                    format!("{} · {top}", footer.note)
+                };
+                let job = rich::layout_plain(&note, &small, f32::INFINITY);
+                let galley = ui.painter().layout_job(job);
+                if galley.size().x < at.width() * 0.6 {
+                    ui.painter().galley(
+                        pos2(at.right() - galley.size().x, at.top()),
+                        galley,
+                        site::muted(),
+                    );
+                }
+            }
         });
         ui.painter()
             .hline(rect.x_range(), rect.top(), Stroke::new(1.0, site::border()));
@@ -1107,6 +1241,10 @@ impl<'a> Canvas<'a> {
             "Contact" => self.contact(ui, section),
             "Links" => self.links(ui, section),
             "Cta" => self.cta(ui, section),
+            "Facts" => self.facts(ui, section),
+            "Finder" => self.finder(ui, section),
+            "Doc" => self.doc(ui, section),
+            "SiteMap" => self.site_map(ui, section),
             _ => self.note(
                 ui,
                 &format!(
@@ -1195,6 +1333,7 @@ impl<'a> Canvas<'a> {
                 heading.size = this.fluid(2.75, 9.0, 6.0);
                 heading.upper = true;
             }
+            this.crumbs(ui, section, colours, align);
             this.text(
                 ui,
                 section,
@@ -1951,6 +2090,7 @@ impl<'a> Canvas<'a> {
             child.spacing_mut().item_spacing = Vec2::ZERO;
             {
                 let ui = &mut child;
+                this.crumbs(ui, section, colours, Align::Min);
                 let mut eyebrow = Style::new(this.rem(0.8125), colours.button).bold().upper();
                 eyebrow.line_height = 1.3;
                 if !section.text("eyebrow").is_empty() {
@@ -2389,6 +2529,710 @@ impl<'a> Canvas<'a> {
             );
             this.buttons(ui, section, "buttons", colours, Align::Center);
         });
+    }
+
+    // Navigation pieces.
+
+    /// A line of text that is not edited in place.
+    fn line(&self, ui: &mut Ui, text: &str, style: &Style) -> Rect {
+        let job = rich::layout_plain(text, style, ui.available_width());
+        let galley = ui.painter().layout_job(job);
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
+        let x = match style.align {
+            Align::Center => rect.center().x - galley.size().x / 2.0,
+            Align::Max => rect.right() - galley.size().x,
+            Align::Min => rect.left(),
+        };
+        ui.painter()
+            .galley(pos2(x, rect.top()), galley, style.color);
+        rect
+    }
+
+    /// The trail from the home page to this one.
+    fn crumbs(&mut self, ui: &mut Ui, section: &Section, colours: Ink, align: Align) {
+        if !section.flag("breadcrumbs") {
+            return;
+        }
+        let home = tables_site::routes::home_page(self.project);
+        if home.is_some_and(|home| home.id == self.page.id) {
+            return;
+        }
+        let mut steps = vec![t(Phrase::Home, self.lang).to_string()];
+        for above in tables_site::routes::ancestors(self.project, self.page) {
+            steps.push(above.title_in(self.lang).to_string());
+        }
+        steps.push(self.page.title_in(self.lang).to_string());
+        let mut style = Style::new(self.rem(0.8125), colours.muted).align(align);
+        style.line_height = 1.4;
+        self.line(ui, &steps.join("  /  "), &style);
+        ui.add_space(self.rem(1.0));
+    }
+
+    /// A tag: a word in a thin box. `count` is shown small after it.
+    fn chip(&self, ui: &mut Ui, tag: &str, count: Option<usize>, colour: Color32, border: Color32) {
+        let size = self.rem(0.8125);
+        let mut job = rich::layout_plain(tag, &Style::new(size, colour), f32::INFINITY);
+        if let Some(count) = count {
+            let small = Style::new(size * 0.85, colour.gamma_multiply(0.65));
+            let more = rich::layout_plain("", &small, f32::INFINITY);
+            let format = match more.sections.first() {
+                Some(section) => section.format.clone(),
+                None => egui::TextFormat::simple(body(size * 0.85), small.color),
+            };
+            job.append(&format!("  {count}"), 0.0, format);
+        }
+        let galley = ui.painter().layout_job(job);
+        let pad = vec2(self.rem(0.6), self.rem(0.4));
+        let (rect, _) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::hover());
+        ui.painter().rect_stroke(
+            rect,
+            self.px(site::pal().radius),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(rect.min + pad, galley, colour);
+    }
+
+    fn chips(
+        &self,
+        ui: &mut Ui,
+        tags: &[(String, Option<usize>)],
+        colour: Color32,
+        border: Color32,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(self.rem(0.4));
+            for (tag, count) in tags {
+                self.chip(ui, tag, *count, colour, border);
+            }
+        });
+    }
+
+    fn facts(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let columns = section.list("columns");
+        let band = Band {
+            pad: vec2(self.px(20.0), self.fluid(1.5, 4.0, 3.0)),
+            ..self.wide_band("facts", colours.bg)
+        };
+        self.band(ui, band, |this, ui| {
+            if !section.text("heading").is_empty() {
+                let heading = Style::new(this.heading_size(), colours.text)
+                    .heading()
+                    .link(colours.link);
+                this.text(ui, section, Text::html(FieldPath::top("heading"), heading));
+                ui.add_space(this.rem(1.0));
+            }
+            if columns.is_empty() {
+                this.note(ui, "No columns yet. Add them in the panel on the right.");
+                return;
+            }
+            let line = ui.available_rect_before_wrap();
+            ui.painter()
+                .hline(line.x_range(), line.top(), Stroke::new(1.0, colours.border));
+            ui.add_space(this.rem(1.25));
+            let per_row = if this.small() {
+                1
+            } else {
+                columns.len().min(4)
+            };
+            for (row_index, row) in columns.chunks(per_row).enumerate() {
+                ui.columns(per_row, |cells| {
+                    for (column, item) in row.iter().enumerate() {
+                        let ui = &mut cells[column];
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        let index = row_index * per_row + column;
+                        let mut label = Style::new(this.rem(0.875), colours.muted).bold();
+                        label.line_height = 1.4;
+                        this.text(
+                            ui,
+                            section,
+                            Text::plain(FieldPath::item("columns", index, "label"), label)
+                                .placeholder("Label"),
+                        );
+                        ui.add_space(this.rem(0.4));
+                        if item_flag(item, "asText") {
+                            let value = Style::new(this.rem(0.9), colours.text);
+                            this.text(
+                                ui,
+                                section,
+                                Text::plain(FieldPath::item("columns", index, "tags"), value),
+                            );
+                        } else {
+                            let linked = !item_text(item, "link").is_empty();
+                            let colour = if linked { colours.link } else { colours.text };
+                            let border = if linked {
+                                colours.link.gamma_multiply(0.6)
+                            } else {
+                                colours.border
+                            };
+                            let tags: Vec<(String, Option<usize>)> =
+                                tables_site::sections::tag_list(item_text(item, "tags"))
+                                    .into_iter()
+                                    .map(|tag| (tag.to_string(), None))
+                                    .collect();
+                            this.chips(ui, &tags, colour, border);
+                        }
+                        ui.add_space(this.rem(1.0));
+                    }
+                });
+            }
+            let line = ui.available_rect_before_wrap();
+            ui.painter()
+                .hline(line.x_range(), line.top(), Stroke::new(1.0, colours.border));
+        });
+    }
+
+    /// Two or three columns side by side, each as tall as its content. The
+    /// widths are given for all but the widest, which takes the rest: `None`.
+    fn side_by_side(
+        &mut self,
+        ui: &mut Ui,
+        salt: &str,
+        widths: &[Option<f32>],
+        gap: f32,
+        mut add: impl FnMut(&mut Self, &mut Ui, usize),
+    ) {
+        let space = ui.available_rect_before_wrap();
+        let fixed: f32 = widths.iter().flatten().sum();
+        let rest = (space.width() - fixed - gap * (widths.len() as f32 - 1.0)).max(40.0);
+        let mut left = space.left();
+        let mut bottom = space.top();
+        for (index, width) in widths.iter().enumerate() {
+            let width = width.unwrap_or(rest);
+            let mut child = ui.new_child(
+                UiBuilder::new()
+                    .id_salt((salt, index))
+                    .max_rect(Rect::from_min_size(
+                        pos2(left, space.top()),
+                        vec2(width, 1.0),
+                    ))
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            child.spacing_mut().item_spacing = Vec2::ZERO;
+            child.set_width(width);
+            add(self, &mut child, index);
+            bottom = bottom.max(child.min_rect().bottom());
+            left += width + gap;
+        }
+        ui.allocate_rect(
+            Rect::from_min_max(space.min, pos2(space.right(), bottom)),
+            Sense::hover(),
+        );
+    }
+
+    /// A box with a thin border, as the sidebars of the site have.
+    fn boxed(&mut self, ui: &mut Ui, colours: Ink, add: impl FnOnce(&mut Self, &mut Ui)) {
+        Frame::new()
+            .fill(colours.card)
+            .stroke(Stroke::new(1.0, colours.border))
+            .corner_radius(self.px(site::pal().radius))
+            .inner_margin(self.rem(1.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.set_width(ui.available_width());
+                add(self, ui);
+            });
+    }
+
+    fn finder_panel(&mut self, ui: &mut Ui, section: &Section, colours: Ink) {
+        let groups = tables_site::sections::finder_groups(self.lang, section);
+        let mut label = Style::new(self.rem(1.0), colours.text).bold();
+        label.line_height = 1.4;
+        let mut hint = Style::new(self.rem(0.8125), colours.muted);
+        hint.line_height = 1.4;
+        self.boxed(ui, colours, |this, ui| {
+            this.line(ui, t(Phrase::Search, this.lang), &label);
+            ui.add_space(this.rem(0.3));
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), this.px(44.0)), Sense::hover());
+            ui.painter()
+                .rect_filled(rect, this.px(site::pal().radius), colours.bg);
+            ui.painter().rect_stroke(
+                rect,
+                this.px(site::pal().radius),
+                Stroke::new(1.0, colours.border),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.left_center() + vec2(this.rem(0.8), 0.0),
+                egui::Align2::LEFT_CENTER,
+                section.text("searchHint"),
+                body(this.rem(1.0)),
+                colours.muted.gamma_multiply(0.7),
+            );
+            for (name, note, tags) in &groups {
+                ui.add_space(this.rem(1.1));
+                this.line(ui, name, &label);
+                if !note.is_empty() {
+                    this.line(ui, note, &hint);
+                }
+                ui.add_space(this.rem(0.4));
+                let tags: Vec<(String, Option<usize>)> = tags
+                    .iter()
+                    .map(|(tag, count)| (tag.clone(), Some(*count)))
+                    .collect();
+                this.chips(ui, &tags, colours.text, colours.border);
+            }
+            ui.add_space(this.rem(1.1));
+            let clear = Style::new(this.rem(0.875), colours.button_text).bold();
+            let job = rich::layout_plain(t(Phrase::ClearAll, this.lang), &clear, f32::INFINITY);
+            let galley = ui.painter().layout_job(job);
+            let pad = vec2(this.rem(1.0), this.rem(0.5));
+            let (rect, _) = ui.allocate_exact_size(galley.size() + pad * 2.0, Sense::hover());
+            ui.painter()
+                .rect_filled(rect, this.px(site::pal().radius), colours.button);
+            ui.painter()
+                .galley(rect.min + pad, galley, colours.button_text);
+        });
+    }
+
+    fn finder_cards(&mut self, ui: &mut Ui, section: &Section, colours: Ink) {
+        let items = section.list("items");
+        let status = Style::new(self.rem(1.0), colours.text).bold();
+        let shown = format!(
+            "{} {} / {}",
+            t(Phrase::Shown, self.lang),
+            items.len(),
+            items.len()
+        );
+        self.line(ui, &shown, &status);
+        ui.add_space(self.rem(1.0));
+        if items.is_empty() {
+            self.note(ui, "No cards yet. Add one in the panel on the right.");
+            return;
+        }
+        let wanted = match section.text("columns") {
+            "2" => 2,
+            "4" => 4,
+            _ => 3,
+        };
+        let per_row = if ui.available_width() < self.px(520.0) {
+            1
+        } else if ui.available_width() < self.px(760.0) {
+            wanted.min(2)
+        } else {
+            wanted
+        };
+        let pad = self.rem(1.25);
+        let gap = self.px(24.0);
+        let width = (ui.available_width() - gap * (per_row as f32 - 1.0)) / per_row as f32;
+        for (row_index, row) in items.chunks(per_row).enumerate() {
+            let widths = vec![Some(width); row.len()];
+            let salt = format!("finder-row{row_index}");
+            self.side_by_side(ui, &salt, &widths, gap, |this, ui, column| {
+                let item = &row[column];
+                let index = row_index * per_row + column;
+                let path = |key: &str| FieldPath::item("items", index, key);
+                let top = ui.cursor().min;
+                let fill_at = ui.painter().add(Shape::Noop);
+                let image = item_text(item, "image");
+                if !image.is_empty() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, width / 1.6), Sense::hover());
+                    let shape = this.picture_shape(ui, image, rect, Fit::Cover, 1.0);
+                    ui.painter().add(shape);
+                }
+                Frame::new().inner_margin(pad).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    ui.set_width(width - pad * 2.0);
+                    let heading = Style::new(this.fluid(1.15, 2.0, 1.5), colours.text)
+                        .heading()
+                        .link(colours.link);
+                    this.text(
+                        ui,
+                        section,
+                        Text::html(path("heading"), heading).placeholder("Heading"),
+                    );
+                    ui.add_space(this.rem(0.5));
+                    let text = Style::new(this.rem(1.0), colours.muted).link(colours.link);
+                    this.text(
+                        ui,
+                        section,
+                        Text::html(path("text"), text).placeholder("Text"),
+                    );
+                    let tags: Vec<(String, Option<usize>)> =
+                        tables_site::sections::tag_list(item_text(item, "tags"))
+                            .into_iter()
+                            .map(|tag| (tag.to_string(), None))
+                            .collect();
+                    if !tags.is_empty() {
+                        ui.add_space(this.rem(1.0));
+                        this.chips(ui, &tags, colours.text, colours.border);
+                    }
+                });
+                let rect = Rect::from_min_max(top, pos2(top.x + width, ui.min_rect().bottom()));
+                ui.painter().set(
+                    fill_at,
+                    Shape::rect_filled(rect, this.px(site::pal().radius), colours.card),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(rect.min, vec2(width, this.px(3.0).max(2.0))),
+                    0.0,
+                    colours.button,
+                );
+            });
+            ui.add_space(gap);
+        }
+    }
+
+    fn finder(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let band = self.wide_band("finder", colours.bg);
+        self.band(ui, band, |this, ui| {
+            let had = !section.text("heading").is_empty();
+            let heading = Style::new(this.heading_size(), colours.text)
+                .heading()
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+            );
+            if !section.text("text").is_empty() {
+                ui.add_space(this.rem(0.5));
+                let intro = Style::new(this.rem(1.0), colours.text).link(colours.link);
+                this.text(ui, section, Text::html(FieldPath::top("text"), intro));
+            }
+            if had || this.is_selected(section) {
+                ui.add_space(this.rem(1.5));
+            }
+            if this.small() {
+                this.finder_panel(ui, section, colours);
+                ui.add_space(this.rem(1.5));
+                this.finder_cards(ui, section, colours);
+            } else {
+                let gap = this.fluid(1.25, 3.0, 2.5);
+                let widths = [Some(this.px(300.0)), None];
+                this.side_by_side(ui, "finder", &widths, gap, |this, ui, column| {
+                    if column == 0 {
+                        this.finder_panel(ui, section, colours);
+                    } else {
+                        this.finder_cards(ui, section, colours);
+                    }
+                });
+            }
+        });
+    }
+
+    /// A list of links down the side of a documentation page.
+    fn side_list(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        rows: &[(String, usize, bool)],
+        colours: Ink,
+    ) {
+        let mut heading = Style::new(self.rem(1.0), colours.text).bold();
+        heading.line_height = 1.4;
+        self.line(ui, title, &heading);
+        ui.add_space(self.rem(0.6));
+        for (label, depth, current) in rows {
+            let colour = if *current {
+                colours.link
+            } else {
+                colours.muted
+            };
+            let mut style = Style::new(self.rem(0.9), colour);
+            style.line_height = 1.35;
+            let indent = self.rem(0.5) + self.rem(0.9) * *depth as f32;
+            let job = rich::layout_plain(label, &style, (ui.available_width() - indent).max(20.0));
+            let galley = ui.painter().layout_job(job);
+            let pad = self.rem(0.3);
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), galley.size().y + pad * 2.0),
+                Sense::hover(),
+            );
+            if *current {
+                ui.painter().vline(
+                    rect.left() + 1.0,
+                    rect.y_range(),
+                    Stroke::new(2.0, colours.link),
+                );
+            }
+            ui.painter()
+                .galley(rect.min + vec2(indent, pad), galley, colour);
+        }
+    }
+
+    fn doc(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let (html, headings) =
+            tables_site::blog::markdown_with_headings(section.text("markdown"), self.seen_heading);
+        if headings.iter().any(|heading| heading.level == 1) {
+            self.seen_heading = true;
+        }
+        let top = headings
+            .iter()
+            .filter(|heading| (2..=3).contains(&heading.level))
+            .map(|heading| heading.level)
+            .min()
+            .unwrap_or(2);
+        let contents: Vec<(String, usize, bool)> = headings
+            .iter()
+            .filter(|heading| (2..=3).contains(&heading.level) && !section.flag("hideContents"))
+            .enumerate()
+            .map(|(index, heading)| {
+                (
+                    heading.text.clone(),
+                    (heading.level - top) as usize,
+                    index == 0,
+                )
+            })
+            .collect();
+        let parent = self
+            .project
+            .page(&self.page.parent)
+            .filter(|_| !self.page.parent.is_empty());
+        let beside: Vec<&Page> = match parent {
+            Some(parent) => self
+                .project
+                .pages
+                .iter()
+                .filter(|page| page.parent == parent.id && !page.slug.is_empty())
+                .collect(),
+            None => Vec::new(),
+        };
+        let side = section.flag("sidebar") && beside.len() > 1;
+        let pages: Vec<(String, usize, bool)> = beside
+            .iter()
+            .map(|page| {
+                (
+                    page.title_in(self.lang).to_string(),
+                    0,
+                    page.id == self.page.id,
+                )
+            })
+            .collect();
+        let at = beside.iter().position(|page| page.id == self.page.id);
+        let previous = at.and_then(|at| at.checked_sub(1)).map(|at| beside[at]);
+        let next = at.and_then(|at| beside.get(at + 1).copied());
+        let pager = section.flag("pager") && (previous.is_some() || next.is_some());
+        let lang = self.lang;
+        let band = Band {
+            pad: vec2(self.px(20.0), self.fluid(2.0, 5.0, 4.0)),
+            ..self.wide_band("doc", colours.bg)
+        };
+        self.band(ui, band, |this, ui| {
+            let wide = ui.available_width() >= this.px(1100.0);
+            let medium = ui.available_width() >= this.px(720.0);
+            let title = parent.map_or("", |page| page.title_in(lang));
+            let content = |this: &mut Self, ui: &mut Ui| {
+                this.crumbs(ui, section, colours, Align::Min);
+                if section.text("markdown").trim().is_empty() {
+                    this.note(ui, "No text yet. Write it in the panel on the right.");
+                } else {
+                    let width = ui.available_width().min(this.rem(46.0));
+                    let text = Style::new(this.rem(1.0), colours.text).link(colours.link);
+                    let galley = ui.painter().layout_job(rich::layout(&html, &text, width));
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), galley.size().y),
+                        Sense::hover(),
+                    );
+                    ui.painter().galley(rect.min, galley, colours.text);
+                }
+                if pager {
+                    ui.add_space(this.rem(3.0));
+                    let gap = this.rem(1.0);
+                    let half = (ui.available_width().min(this.rem(46.0)) - gap) / 2.0;
+                    let widths = [Some(half), Some(half)];
+                    this.side_by_side(ui, "pager", &widths, gap, |this, ui, column| {
+                        let (page, word, align) = if column == 0 {
+                            (previous, t(Phrase::Previous, lang), Align::Min)
+                        } else {
+                            (next, t(Phrase::Next, lang), Align::Max)
+                        };
+                        let Some(page) = page else { return };
+                        Frame::new()
+                            .stroke(Stroke::new(1.0, colours.border))
+                            .corner_radius(this.px(site::pal().radius))
+                            .inner_margin(this.rem(0.8))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                ui.set_width(ui.available_width());
+                                let mut small = Style::new(this.rem(0.72), colours.muted)
+                                    .upper()
+                                    .align(align);
+                                small.line_height = 1.5;
+                                this.line(ui, word, &small);
+                                let name =
+                                    Style::new(this.rem(1.0), colours.text).bold().align(align);
+                                this.line(ui, page.title_in(lang), &name);
+                            });
+                    });
+                }
+            };
+            let toc_title = t(Phrase::OnThisPage, lang);
+            let gap = this.fluid(1.5, 4.0, 2.5);
+            let mut content = Some(content);
+            if !medium {
+                if side {
+                    this.boxed(ui, colours, |this, ui| {
+                        this.side_list(ui, title, &pages, colours)
+                    });
+                    ui.add_space(gap);
+                }
+                if !contents.is_empty() {
+                    this.boxed(ui, colours, |this, ui| {
+                        this.side_list(ui, toc_title, &contents, colours)
+                    });
+                    ui.add_space(gap);
+                }
+                if let Some(content) = content.take() {
+                    content(this, ui);
+                }
+                return;
+            }
+            let show_toc = !contents.is_empty() && wide;
+            if !contents.is_empty() && !wide && !side {
+                this.boxed(ui, colours, |this, ui| {
+                    this.side_list(ui, toc_title, &contents, colours)
+                });
+                ui.add_space(gap);
+            }
+            let mut widths: Vec<Option<f32>> = Vec::new();
+            if side {
+                widths.push(Some(this.px(220.0)));
+            }
+            widths.push(None);
+            if show_toc {
+                widths.push(Some(this.px(240.0)));
+            }
+            let middle = usize::from(side);
+            this.side_by_side(ui, "doc", &widths, gap, |this, ui, column| {
+                if column == middle {
+                    if let Some(content) = content.take() {
+                        content(this, ui);
+                    }
+                } else if column < middle {
+                    this.side_list(ui, title, &pages, colours);
+                    if !contents.is_empty() && !show_toc {
+                        ui.add_space(this.rem(1.5));
+                        this.side_list(ui, toc_title, &contents, colours);
+                    }
+                } else {
+                    this.side_list(ui, toc_title, &contents, colours);
+                }
+            });
+        });
+    }
+
+    fn site_map(&mut self, ui: &mut Ui, section: &Section) {
+        let (colours, _) = tone_ink(section);
+        let project = self.project;
+        let lang = self.lang;
+        let mut rows: Vec<(String, usize)> = Vec::new();
+        fn walk(
+            project: &Project,
+            lang: &str,
+            parent: &str,
+            depth: usize,
+            rows: &mut Vec<(String, usize)>,
+        ) {
+            if depth > 5 {
+                return;
+            }
+            for page in &project.pages {
+                let top = page.parent.is_empty() || project.page(&page.parent).is_none();
+                let here = if parent.is_empty() {
+                    top
+                } else {
+                    page.parent == parent
+                };
+                if here && !page.slug.is_empty() && page.slug != "blog" {
+                    rows.push((page.title_in(lang).to_string(), depth));
+                    walk(project, lang, &page.id, depth + 1, rows);
+                }
+            }
+        }
+        walk(project, lang, "", 0, &mut rows);
+        let band = Band {
+            pad: vec2(self.px(20.0), self.fluid(2.0, 5.0, 4.0)),
+            ..self.wide_band("site-map", colours.bg)
+        };
+        self.band(ui, band, |this, ui| {
+            let heading = Style::new(this.heading_size(), colours.text)
+                .heading()
+                .link(colours.link);
+            this.text(
+                ui,
+                section,
+                Text::html(FieldPath::top("heading"), heading).placeholder("Heading"),
+            );
+            ui.add_space(this.rem(1.0));
+            let title = Style::new(this.rem(1.25), colours.text).heading();
+            this.line(ui, t(Phrase::Pages, lang), &title);
+            ui.add_space(this.rem(0.5));
+            for (label, depth) in &rows {
+                let mut style = Style::new(this.rem(1.0), colours.link);
+                style.underline = true;
+                style.line_height = 1.9;
+                let indent = this.rem(1.1) * (*depth as f32 + 1.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    let (dot, _) =
+                        ui.allocate_exact_size(vec2(this.rem(0.8), this.rem(1.9)), Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.left_center() + vec2(2.0, 0.0),
+                        this.rem(0.15),
+                        colours.text,
+                    );
+                    this.line(ui, label, &style);
+                });
+            }
+            if section.flag("includeBlog")
+                && tables_site::routes::blog_enabled(project, tables_site::Mode::Preview)
+            {
+                ui.add_space(this.rem(1.0));
+                this.line(ui, t(Phrase::Blog, lang), &title);
+                for article in
+                    tables_site::routes::visible_articles(project, tables_site::Mode::Preview)
+                {
+                    let mut style = Style::new(this.rem(1.0), colours.link);
+                    style.underline = true;
+                    style.line_height = 1.9;
+                    this.line(ui, article.text_in(lang, "title", &article.title), &style);
+                }
+            }
+        });
+    }
+
+    /// The search box of the header or the footer.
+    fn search_box(&self, ui: &mut Ui, width: f32, colours: Ink) {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, self.px(40.0)), Sense::hover());
+        let radius = self.px(site::pal().radius);
+        ui.painter().rect_filled(rect, radius, colours.card);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, colours.border),
+            egui::StrokeKind::Inside,
+        );
+        let lens = rect.left_center() + vec2(self.px(20.0), 0.0);
+        let r = self.px(6.0);
+        ui.painter()
+            .circle_stroke(lens - vec2(1.0, 1.0), r, Stroke::new(1.5, colours.muted));
+        ui.painter().line_segment(
+            [lens + vec2(r * 0.6, r * 0.6), lens + vec2(r * 1.3, r * 1.3)],
+            Stroke::new(1.5, colours.muted),
+        );
+        ui.painter().text(
+            rect.left_center() + vec2(self.px(40.0), 0.0),
+            egui::Align2::LEFT_CENTER,
+            t(Phrase::Search, self.lang),
+            body(self.rem(0.9)),
+            colours.muted,
+        );
+        if width > self.px(200.0) {
+            ui.painter().text(
+                rect.right_center() - vec2(self.px(12.0), 0.0),
+                egui::Align2::RIGHT_CENTER,
+                "Ctrl K",
+                egui::FontId::monospace(self.rem(0.7)),
+                colours.muted,
+            );
+        }
     }
 
     fn html(&mut self, ui: &mut Ui, section: &Section) {

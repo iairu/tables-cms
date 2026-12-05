@@ -1,7 +1,7 @@
 //! The blog: Markdown, the index and the article pages.
 
 use maud::{html, Markup, PreEscaped};
-use pulldown_cmark::{html::push_html, Options, Parser};
+use pulldown_cmark::{html::push_html, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use tables_core::BlogArticle;
 
 use crate::i18n::{t, Phrase};
@@ -16,6 +16,82 @@ pub fn markdown(source: &str) -> String {
     let mut out = String::with_capacity(source.len() * 3 / 2);
     push_html(&mut out, Parser::new_ext(source, options));
     out
+}
+
+/// A heading of a Markdown text, for a table of contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocHeading {
+    /// 1 for `#`, 2 for `##`, and so on.
+    pub level: u8,
+    /// The anchor the heading can be linked by.
+    pub id: String,
+    pub text: String,
+}
+
+/// Markdown to HTML where every heading has an anchor, with the list of the
+/// headings. `top_used` says the page already has its `<h1>`: top headings of
+/// the text then become `<h2>`.
+pub fn markdown_with_headings(source: &str, top_used: bool) -> (String, Vec<DocHeading>) {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
+    let mut events: Vec<Event> = Parser::new_ext(source, options).collect();
+    let mut headings: Vec<DocHeading> = Vec::new();
+    let mut top_used = top_used;
+    let mut index = 0;
+    while index < events.len() {
+        if let Event::Start(Tag::Heading { level, .. }) = &events[index] {
+            let mut level = *level;
+            let end = events[index..]
+                .iter()
+                .position(|event| matches!(event, Event::End(TagEnd::Heading(_))))
+                .map_or(events.len() - 1, |offset| index + offset);
+            let text: String = events[index..end]
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Text(text) | Event::Code(text) => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            if level == HeadingLevel::H1 {
+                if top_used {
+                    level = HeadingLevel::H2;
+                }
+                top_used = true;
+            }
+            let base = match tables_core::slugify(&text) {
+                slug if slug.is_empty() => "section".to_string(),
+                slug => slug,
+            };
+            let mut id = base.clone();
+            let mut count = 1;
+            while headings.iter().any(|heading| heading.id == id) {
+                count += 1;
+                id = format!("{base}-{count}");
+            }
+            headings.push(DocHeading {
+                level: level as u8,
+                id: id.clone(),
+                text: text.trim().to_string(),
+            });
+            if let Event::Start(Tag::Heading {
+                level: start_level,
+                id: start_id,
+                ..
+            }) = &mut events[index]
+            {
+                *start_level = level;
+                *start_id = Some(CowStr::from(id));
+            }
+            if let Event::End(TagEnd::Heading(end_level)) = &mut events[end] {
+                *end_level = level;
+            }
+            index = end;
+        }
+        index += 1;
+    }
+    let mut out = String::with_capacity(source.len() * 3 / 2);
+    push_html(&mut out, events.into_iter());
+    (out, headings)
 }
 
 /// When an article counts as published: its `publishedAt` when the editor set

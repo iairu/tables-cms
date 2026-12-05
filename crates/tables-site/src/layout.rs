@@ -41,6 +41,9 @@ pub fn document(ctx: &Context, route: &Route, meta: &Meta, body: Markup) -> Stri
                 (header(ctx, route, meta))
                 main #content tabindex="-1" { (body) }
                 (footer(ctx))
+                @if settings.search {
+                    (search_dialog(ctx))
+                }
             }
         }
     }
@@ -98,6 +101,9 @@ fn header(ctx: &Context, route: &Route, meta: &Meta) -> Markup {
                         img src=(settings.site_logo) alt=(seo::site_name(project)) height="40";
                     }
                 }
+                @if settings.search {
+                    (search_button(ctx, "search-open"))
+                }
                 button.menu-toggle type="button" aria-expanded="false" aria-controls="site-nav" hidden {
                     span aria-hidden="true" { "☰" }
                     span.visually-hidden { (t(Phrase::Menu, ctx.lang)) }
@@ -144,6 +150,45 @@ fn header(ctx: &Context, route: &Route, meta: &Meta) -> Markup {
     }
 }
 
+/// Where the search index of a language lives.
+pub fn search_index_path(project: &tables_core::Project, lang: &str) -> String {
+    format!("{}search.json", routes::home_path(project, lang))
+}
+
+/// A button that opens the search. Hidden until the site script is there to
+/// answer it.
+fn search_button(ctx: &Context, class: &str) -> Markup {
+    html! {
+        button class=(class) type="button" data-search-open hidden {
+            svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" aria-hidden="true" {
+                circle cx="11" cy="11" r="7" {}
+                path d="m20 20-3.6-3.6" {}
+            }
+            span { (t(Phrase::Search, ctx.lang)) }
+            kbd data-kbd aria-hidden="true" {}
+        }
+    }
+}
+
+fn search_dialog(ctx: &Context) -> Markup {
+    let label = t(Phrase::Search, ctx.lang);
+    html! {
+        dialog.site-search #site-search aria-label=(label)
+            data-index=(search_index_path(ctx.project, ctx.lang))
+            data-none=(t(Phrase::NothingFound, ctx.lang)) {
+            form method="dialog" role="search" {
+                input type="search" #site-search-q autocomplete="off" spellcheck="false"
+                    placeholder=(t(Phrase::SearchHint, ctx.lang)) aria-label=(label)
+                    aria-controls="site-search-list";
+                button type="submit" aria-label=(t(Phrase::Close, ctx.lang)) { "×" }
+            }
+            p.visually-hidden role="status" aria-live="polite" {}
+            ul #site-search-list {}
+        }
+    }
+}
+
 const SOCIAL: &[(&str, &str)] = &[
     ("facebookUrl", "Facebook"),
     ("instagramUrl", "Instagram"),
@@ -151,11 +196,14 @@ const SOCIAL: &[(&str, &str)] = &[
     ("linkedinUrl", "LinkedIn"),
     ("youtubeUrl", "YouTube"),
     ("tiktokUrl", "TikTok"),
+    ("githubUrl", "GitHub"),
 ];
 
 fn footer(ctx: &Context) -> Markup {
     let project = ctx.project;
     let settings = &project.settings;
+    let footer = &settings.footer;
+    let full = !footer.is_default();
     let social: Vec<(&str, &str)> = SOCIAL
         .iter()
         .filter_map(|(key, label)| {
@@ -170,17 +218,80 @@ fn footer(ctx: &Context) -> Markup {
             g.show_sitemap && project.extension_enabled("page-groups-extension-enabled", true)
         })
         .collect();
+    let columns: Vec<_> = footer
+        .columns
+        .iter()
+        .filter(|column| column.links.iter().any(|link| !link.label.is_empty()))
+        .collect();
+    let map = !sitemaps.is_empty() || !columns.is_empty() || footer.show_pages;
+    let external = |link: &str| link.starts_with("http").then_some("noopener");
     html! {
-        footer.site-footer {
+        footer.site-footer.full[full] {
             div.wrap {
-                @if !sitemaps.is_empty() {
-                    nav.footer-sitemap aria-label="Sitemap" {
-                        @for group in sitemaps {
-                            div {
-                                h2 { (group.name) }
-                                ul {
-                                    @for page in group_pages(ctx, group) {
-                                        li { a href=(routes::page_path(project, page, ctx.lang)) { (page.title_in(ctx.lang)) } }
+                div.footer-top.full[full] {
+                    @if full {
+                        div.footer-about {
+                            a.logo href=(routes::home_path(project, ctx.lang)) {
+                                @if settings.site_logo.is_empty() {
+                                    span.site-title { (seo::site_name(project)) }
+                                } @else {
+                                    img src=(settings.site_logo) alt=(seo::site_name(project)) height="40" loading="lazy";
+                                }
+                            }
+                            @if !footer.text.is_empty() {
+                                p.footer-text { (footer.text) }
+                            }
+                            @if settings.search {
+                                (search_button(ctx, "search-open wide"))
+                            }
+                            @if !footer.email.is_empty() {
+                                p { a href=(format!("mailto:{}", footer.email)) { (footer.email) } }
+                            }
+                        }
+                    }
+                    @if map {
+                        nav.footer-sitemap aria-label="Sitemap" {
+                            @if footer.show_pages {
+                                div {
+                                    h2 { (t(Phrase::Pages, ctx.lang)) }
+                                    ul {
+                                        li { a href=(routes::home_path(project, ctx.lang)) { (t(Phrase::Home, ctx.lang)) } }
+                                        @for page in menu_pages(ctx, &[]) {
+                                            @if !routes::home_page(project).is_some_and(|home| home.id == page.id) {
+                                                li { a href=(routes::page_path(project, page, ctx.lang)) { (page.title_in(ctx.lang)) } }
+                                            }
+                                        }
+                                        @if routes::blog_enabled(project, ctx.mode) {
+                                            li { a href=(routes::blog_path(project, ctx.lang)) { (t(Phrase::Blog, ctx.lang)) } }
+                                        }
+                                    }
+                                }
+                            }
+                            @for column in columns {
+                                div {
+                                    @if !column.heading.is_empty() {
+                                        h2 { (column.heading) }
+                                    }
+                                    ul {
+                                        @for link in column.links.iter().filter(|link| !link.label.is_empty()) {
+                                            li {
+                                                @if link.link.is_empty() {
+                                                    (link.label)
+                                                } @else {
+                                                    a href=(link.link) rel=[external(&link.link)] { (link.label) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            @for group in sitemaps {
+                                div {
+                                    h2 { (group.name) }
+                                    ul {
+                                        @for page in group_pages(ctx, group) {
+                                            li { a href=(routes::page_path(project, page, ctx.lang)) { (page.title_in(ctx.lang)) } }
+                                        }
                                     }
                                 }
                             }
@@ -194,7 +305,17 @@ fn footer(ctx: &Context) -> Markup {
                         }
                     }
                 }
-                p.copyright { "© " (ctx.year) " " (seo::site_name(project)) }
+                div.footer-bottom.full[full] {
+                    p.copyright { "© " (ctx.year) " " (seo::site_name(project)) }
+                    @if full {
+                        p.footer-note {
+                            @if !footer.note.is_empty() {
+                                (footer.note) " · "
+                            }
+                            a href="#content" { (t(Phrase::BackToTop, ctx.lang)) " ↑" }
+                        }
+                    }
+                }
             }
         }
     }

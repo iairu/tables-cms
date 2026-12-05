@@ -159,6 +159,24 @@ pub fn meta_for(ctx: &Context, route: &Route) -> Meta {
             meta.alternates.clear();
         }
     }
+    // Search engines show the trail instead of the bare address.
+    let crumbs = routes::crumbs(project, route, lang);
+    if crumbs.len() > 1 {
+        let items: Vec<Value> = crumbs
+            .iter()
+            .enumerate()
+            .map(|(index, (name, path))| {
+                let mut item = json!({"@type": "ListItem", "position": index + 1, "name": name});
+                if let Some(url) = absolute(project, path) {
+                    item["item"] = json!(url);
+                }
+                item
+            })
+            .collect();
+        meta.structured_data.push(json!({
+            "@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": items,
+        }));
+    }
     if ctx.mode == Mode::Preview {
         meta.noindex = true;
     }

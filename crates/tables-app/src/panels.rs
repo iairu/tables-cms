@@ -732,6 +732,24 @@ fn settings(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
             set(actions, "headerDarkTheme", json!(dark));
         }
 
+        let mut search = current.search;
+        if ui
+            .checkbox(
+                &mut search,
+                RichText::new("Search box in the header").font(body(12.5)),
+            )
+            .changed()
+        {
+            set(actions, "search", json!(search));
+        }
+        hint(
+            ui,
+            "Visitors search every page and article of the site. Ctrl K opens it too.",
+        );
+
+        ui.add_space(16.0);
+        footer(ui, editor, actions);
+
         ui.add_space(16.0);
         branding(ui, editor, actions);
 
@@ -896,6 +914,128 @@ fn settings(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
             }
         }
     });
+}
+
+/// What the footer of every page holds.
+fn footer(ui: &mut Ui, editor: &Editor, actions: &mut Vec<Action>) {
+    let current = &editor.snap.project.settings.footer;
+    let store = |actions: &mut Vec<Action>, key: &str, next: &tables_core::Footer, typing: bool| {
+        let op = Op::UpdateSettings {
+            patch: patch("footer", serde_json::to_value(next).unwrap_or(Value::Null)),
+        };
+        actions.push(if typing {
+            Action::Type(op, format!("footer:{key}"))
+        } else {
+            Action::Apply(op)
+        });
+    };
+    caption(ui, "Footer");
+    hint(
+        ui,
+        "Left empty, the footer is the copyright line alone. Fill any of this in and it grows: the logo with a few words on the left, columns of links beside them.",
+    );
+    ui.add_space(4.0);
+    label(ui, "A few words about the site");
+    let mut text = current.text.clone();
+    let edit = TextEdit::multiline(&mut text)
+        .desired_rows(2)
+        .desired_width(f32::INFINITY);
+    if ui.add(edit).changed() {
+        let mut next = current.clone();
+        next.text = text;
+        store(actions, "text", &next, true);
+    }
+    ui.add_space(4.0);
+    label(ui, "E-mail address");
+    if let Some(email) = typed_line(ui, &current.email, "") {
+        let mut next = current.clone();
+        next.email = email.trim().to_string();
+        store(actions, "email", &next, true);
+    }
+    ui.add_space(4.0);
+    label(ui, "Line beside the copyright");
+    if let Some(note) = typed_line(ui, &current.note, "") {
+        let mut next = current.clone();
+        next.note = note;
+        store(actions, "note", &next, true);
+    }
+    ui.add_space(4.0);
+    let mut pages = current.show_pages;
+    if ui
+        .checkbox(
+            &mut pages,
+            RichText::new("First column lists the pages of the menu").font(body(12.5)),
+        )
+        .changed()
+    {
+        let mut next = current.clone();
+        next.show_pages = pages;
+        store(actions, "pages", &next, false);
+    }
+    for (at, column) in current.columns.iter().enumerate() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Column {}", at + 1)).font(semi(12.5)));
+            if small_button(ui, "Remove column").clicked() {
+                let mut next = current.clone();
+                next.columns.remove(at);
+                store(actions, "columns", &next, false);
+            }
+        });
+        ui.push_id(("footer-column", at), |ui| {
+            if let Some(heading) = typed_line(ui, &column.heading, "Heading") {
+                let mut next = current.clone();
+                next.columns[at].heading = heading;
+                store(actions, &format!("heading{at}"), &next, true);
+            }
+            for (row, link) in column.links.iter().enumerate() {
+                ui.push_id(row, |ui| {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 70.0) / 2.0;
+                        let mut label = link.label.clone();
+                        let edit = TextEdit::singleline(&mut label)
+                            .hint_text("Label")
+                            .desired_width(width);
+                        if ui.add(edit).changed() {
+                            let mut next = current.clone();
+                            next.columns[at].links[row].label = label;
+                            store(actions, &format!("label{at}.{row}"), &next, true);
+                        }
+                        let mut address = link.link.clone();
+                        let edit = TextEdit::singleline(&mut address)
+                            .hint_text("/page/ or https://…")
+                            .desired_width(width);
+                        if ui.add(edit).changed() {
+                            let mut next = current.clone();
+                            next.columns[at].links[row].link = address;
+                            store(actions, &format!("link{at}.{row}"), &next, true);
+                        }
+                        if small_button(ui, "Remove").clicked() {
+                            let mut next = current.clone();
+                            next.columns[at].links.remove(row);
+                            store(actions, "links", &next, false);
+                        }
+                    });
+                });
+            }
+            if small_button(ui, "Add a link").clicked() {
+                let mut next = current.clone();
+                next.columns[at]
+                    .links
+                    .push(tables_core::FooterLink::default());
+                store(actions, "links", &next, false);
+            }
+        });
+    }
+    ui.add_space(6.0);
+    if small_button(ui, "Add a column").clicked() {
+        let mut next = current.clone();
+        next.columns.push(tables_core::FooterColumn {
+            heading: "Explore".into(),
+            links: vec![tables_core::FooterLink::default()],
+        });
+        store(actions, "columns", &next, false);
+    }
 }
 
 /// The site's colours and fonts.
