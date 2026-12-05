@@ -15,8 +15,8 @@ tables-core = { path = "crates/tables-core" }
 tables-site = { path = "crates/tables-site" }
 tables-server = { path = "crates/tables-server" }
 maud = "0.27"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

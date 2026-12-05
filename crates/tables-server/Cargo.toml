@@ -1,6 +1,6 @@
 [package]
 name = "tables-server"
-description = "TABLES CMS editor server: the local editor, its API and the live preview"
+description = "TABLES CMS workspace and preview server: a project open for editing, and the draft served as the real site"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,6 @@ authors.workspace = true
 tables-core.workspace = true
 tables-site.workspace = true
 axum.workspace = true
-maud.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

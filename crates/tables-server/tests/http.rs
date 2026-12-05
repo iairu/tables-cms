@@ -1,23 +1,20 @@
-//! The editor and the preview over HTTP, without a socket: requests go
-//! straight into the routers.
+//! The preview over HTTP, without a socket: requests go straight into the
+//! router, and edits go through the workspace the way the editor makes them.
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
-use tables_core::{Project, ProjectFile};
-use tables_server::{api, preview, AppState, Workspace};
+use serde_json::json;
+use tables_core::{Op, Project, ProjectFile};
+use tables_server::{preview, Shared, Workspace};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const EDITOR: &str = "127.0.0.1:4700";
-const PREVIEW: &str = "127.0.0.1:4701";
-
 struct Harness {
-    dir: TempDir,
-    editor: Router,
-    preview: Router,
+    _dir: TempDir,
+    shared: Shared,
+    router: Router,
 }
 
 fn harness() -> Harness {
@@ -26,12 +23,11 @@ fn harness() -> Harness {
     let mut project = Project::starter("Site");
     project.settings.domain = "example.com".into();
     ProjectFile::new("site", project).save(&path).unwrap();
-    let workspace = Workspace::open(&path, None).unwrap();
-    let state = AppState::new(workspace, EDITOR.parse().unwrap(), PREVIEW.parse().unwrap());
+    let shared = Shared::new(Workspace::open(&path, None).unwrap());
     Harness {
-        dir,
-        editor: api::router(state.clone()),
-        preview: preview::router(state),
+        router: preview::router(shared.clone()),
+        shared,
+        _dir: dir,
     }
 }
 
@@ -42,16 +38,17 @@ struct Reply {
 }
 
 impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.text()))
-    }
-
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 
-async fn send(router: &Router, request: Request<Body>) -> Reply {
+async fn request(router: &Router, method: Method, path: &str) -> Reply {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
@@ -69,305 +66,103 @@ async fn send(router: &Router, request: Request<Body>) -> Reply {
     }
 }
 
-fn editor_request(method: Method, path: &str) -> axum::http::request::Builder {
-    Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::HOST, EDITOR)
-}
-
-async fn get(router: &Router, host: &str, path: &str) -> Reply {
-    let request = Request::builder()
-        .uri(path)
-        .header(header::HOST, host)
-        .body(Body::empty())
-        .unwrap();
-    send(router, request).await
-}
-
-async fn post_json(router: &Router, path: &str, body: Value) -> Reply {
-    let request = editor_request(Method::POST, path)
-        .header(header::ORIGIN, format!("http://{EDITOR}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    send(router, request).await
-}
-
-async fn op(harness: &Harness, body: Value) -> Value {
-    let reply = post_json(&harness.editor, "/api/ops", body).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
-    reply.json()
-}
-
-#[tokio::test]
-async fn the_editor_page_and_its_assets() {
-    let harness = harness();
-    let page = get(&harness.editor, EDITOR, "/").await;
-    assert_eq!(page.status, StatusCode::OK);
-    let html = page.text();
-    assert!(html.contains("<title>site · TABLES CMS</title>"));
-    assert!(html.contains("data-preview-origin=\"http://127.0.0.1:4701\""));
-    assert!(html.contains("frame-src http://127.0.0.1:4701"));
-    assert_eq!(page.headers[header::X_FRAME_OPTIONS], "DENY");
-    assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
-
-    let css = get(&harness.editor, EDITOR, "/assets/editor.css").await;
-    assert!(css.headers[header::CONTENT_TYPE]
-        .to_str()
-        .unwrap()
-        .starts_with("text/css"));
-    let js = get(&harness.editor, EDITOR, "/assets/editor.js").await;
-    assert!(js.headers[header::CONTENT_TYPE]
-        .to_str()
-        .unwrap()
-        .starts_with("text/javascript"));
-    assert!(js.text().contains("/api/ops"));
-}
-
-#[tokio::test]
-async fn state_and_project() {
-    let harness = harness();
-    let state = get(&harness.editor, EDITOR, "/api/state").await.json();
-    assert_eq!(state["name"], "site");
-    assert_eq!(state["revision"], 1);
-    assert_eq!(state["unpublishedChanges"], true);
-    assert_eq!(state["canUndo"], false);
-    assert_eq!(state["previewOrigin"], "http://127.0.0.1:4701");
-    assert_eq!(state["publishedAt"], Value::Null);
-
-    let data = get(&harness.editor, EDITOR, "/api/project").await.json();
-    assert_eq!(data["project"]["pages"][0]["slug"], "home");
-    assert!(data["sectionKinds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|k| k == "TitleSlide"));
+async fn get(router: &Router, path: &str) -> Reply {
+    request(router, Method::GET, path).await
 }
 
 #[tokio::test]
 async fn an_edit_shows_in_the_preview_at_once() {
     let harness = harness();
-    let before = get(&harness.preview, PREVIEW, "/").await;
+    let before = get(&harness.router, "/").await;
     assert_eq!(before.status, StatusCode::OK);
     assert!(!before.text().contains("Hello there"));
 
-    let page = get(&harness.editor, EDITOR, "/api/project").await.json()["project"]["pages"][0]
-        ["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let reply = op(
-        &harness,
-        json!({"op": "addSection", "page": page, "kind": "TitleSlide", "fields": {"heading": "Hello there"}}),
-    )
-    .await;
-    assert_eq!(reply["result"]["label"], "Added TitleSlide to Home");
-    assert_eq!(reply["state"]["revision"], 2);
-    assert_eq!(reply["state"]["canUndo"], true);
-    let section = reply["result"]["created"].as_str().unwrap();
+    let mut revisions = harness.shared.revisions();
+    let page = harness.shared.lock().project().pages[0].id.clone();
+    harness
+        .shared
+        .change(|workspace| {
+            workspace.apply(Op::AddSection {
+                page,
+                lang: None,
+                kind: "TitleSlide".into(),
+                fields: json!({"heading": "Hello there"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                index: None,
+            })
+        })
+        .unwrap();
+    assert!(
+        revisions.has_changed().unwrap(),
+        "open preview pages are told to reload"
+    );
+    assert_eq!(*revisions.borrow_and_update(), 2);
 
-    let after = get(&harness.preview, PREVIEW, "/").await;
+    let after = get(&harness.router, "/").await;
     let html = after.text();
     assert!(html.contains("<h1>Hello there</h1>"));
-    assert!(html.contains(&format!("data-section-id=\"{section}\"")));
     assert!(html.contains("noindex, nofollow"));
     assert!(html.contains("/__tables/preview.js"));
     assert_eq!(after.headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(after.headers["x-robots-tag"], "noindex, nofollow");
 
-    let undone = post_json(&harness.editor, "/api/undo", json!(null)).await;
-    assert_eq!(undone.status, StatusCode::OK);
-    assert!(!get(&harness.preview, PREVIEW, "/")
-        .await
-        .text()
-        .contains("Hello there"));
-    let redone = post_json(&harness.editor, "/api/redo", json!(null))
-        .await
-        .json();
-    assert_eq!(redone["state"]["canRedo"], false);
-    assert!(get(&harness.preview, PREVIEW, "/")
+    harness.shared.change(Workspace::undo).unwrap();
+    assert!(!get(&harness.router, "/")
         .await
         .text()
         .contains("Hello there"));
 }
 
 #[tokio::test]
-async fn refused_edits_explain_themselves() {
+async fn the_preview_shows_the_draft_not_the_published_site() {
     let harness = harness();
-    let reply = post_json(
-        &harness.editor,
-        "/api/ops",
-        json!({"op": "deletePage", "id": "ghost"}),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(reply.json()["error"], "There is no page with the id ghost.");
-
-    let reply = post_json(&harness.editor, "/api/ops", json!({"op": "noSuchOp"})).await;
-    assert!(reply.status.is_client_error());
-    let reply = post_json(&harness.editor, "/api/undo", json!(null)).await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        get(&harness.editor, EDITOR, "/api/nope").await.status,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        get(&harness.editor, EDITOR, "/api/state").await.json()["revision"],
-        1
-    );
-}
-
-#[tokio::test]
-async fn other_sites_cannot_reach_the_editor() {
-    let harness = harness();
-    // DNS rebinding: the request arrives under a foreign host name.
-    let rebound = get(&harness.editor, "evil.example:4700", "/api/project").await;
-    assert_eq!(rebound.status, StatusCode::FORBIDDEN);
-    assert!(!rebound.text().contains("pages"));
-    assert_eq!(
-        get(&harness.editor, "", "/api/state").await.status,
-        StatusCode::FORBIDDEN
-    );
-
-    // A page on another site, or the preview itself, posting an edit.
-    for origin in ["https://evil.example", "http://127.0.0.1:4701", "null"] {
-        let request = editor_request(Method::POST, "/api/ops")
-            .header(header::ORIGIN, origin)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(
-                json!({"op": "addPage", "title": "X"}).to_string(),
-            ))
-            .unwrap();
-        let reply = send(&harness.editor, request).await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{origin}");
-    }
-    // A cross-site form cannot send JSON, so a post without it is refused.
-    let request = editor_request(Method::POST, "/api/ops")
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from(
-            json!({"op": "addPage", "title": "X"}).to_string(),
-        ))
+    harness.shared.change(Workspace::publish).unwrap();
+    harness
+        .shared
+        .change(|w| {
+            w.apply(Op::AddPage {
+                title: "About".into(),
+                slug: None,
+                index: None,
+            })
+        })
         .unwrap();
-    assert!(send(&harness.editor, request)
-        .await
-        .status
-        .is_client_error());
+    assert_eq!(get(&harness.router, "/about/").await.status, StatusCode::OK);
+    assert_eq!(get(&harness.router, "/about").await.status, StatusCode::OK);
+    harness.shared.change(Workspace::discard).unwrap();
     assert_eq!(
-        get(&harness.editor, EDITOR, "/api/state").await.json()["revision"],
-        1
-    );
-
-    // The editor reached as localhost is the editor too.
-    assert_eq!(
-        get(&harness.editor, "localhost:4700", "/api/state")
-            .await
-            .status,
-        StatusCode::OK
-    );
-}
-
-#[tokio::test]
-async fn publish_discard_changes_and_history() {
-    let harness = harness();
-    let changes = get(&harness.editor, EDITOR, "/api/changes").await.json();
-    assert_eq!(changes["published"], false);
-
-    let published = post_json(&harness.editor, "/api/publish", json!(null)).await;
-    assert_eq!(published.status, StatusCode::OK, "{}", published.text());
-    let published = published.json();
-    assert_eq!(published["state"]["unpublishedChanges"], false);
-    assert!(published["result"]["files"].as_u64().unwrap() >= 5);
-    let dist = harness.dir.path().join("dist");
-    assert!(dist.join("index.html").is_file());
-    assert!(dist.join("sitemap.xml").is_file());
-    assert!(!std::fs::read_to_string(dist.join("index.html"))
-        .unwrap()
-        .contains("__tables"));
-
-    op(&harness, json!({"op": "addPage", "title": "About"})).await;
-    let changes = get(&harness.editor, EDITOR, "/api/changes").await.json();
-    assert_eq!(changes["items"], json!(["Page About added"]));
-    assert_eq!(
-        get(&harness.preview, PREVIEW, "/about/").await.status,
-        StatusCode::OK
-    );
-    assert!(
-        !dist.join("about").exists(),
-        "the draft is not published by editing"
-    );
-
-    let history = get(&harness.editor, EDITOR, "/api/history").await.json();
-    assert_eq!(history["entries"][0]["label"], "Added page About");
-    assert!(history["entries"][0].get("data").is_none());
-    let entry = history["entries"][0]["id"].as_str().unwrap();
-    let restored = post_json(
-        &harness.editor,
-        &format!("/api/history/{entry}/restore"),
-        json!(null),
-    )
-    .await
-    .json();
-    assert_eq!(restored["result"], "Restored: removed page About");
-    assert_eq!(restored["state"]["unpublishedChanges"], false);
-
-    op(&harness, json!({"op": "addPage", "title": "Contact"})).await;
-    let discarded = post_json(&harness.editor, "/api/discard", json!(null))
-        .await
-        .json();
-    assert_eq!(discarded["state"]["unpublishedChanges"], false);
-    assert_eq!(
-        get(&harness.preview, PREVIEW, "/contact/").await.status,
+        get(&harness.router, "/about/").await.status,
         StatusCode::NOT_FOUND
     );
 }
 
 #[tokio::test]
-async fn seo_findings() {
+async fn the_preview_cannot_change_anything() {
     let harness = harness();
-    let seo = get(&harness.editor, EDITOR, "/api/seo").await.json();
-    let findings = seo["findings"].as_array().unwrap();
-    assert!(findings
-        .iter()
-        .any(|f| f["severity"] == "warning" && f["message"] == "The page is empty."));
-    assert!(
-        get(&harness.editor, EDITOR, "/api/state").await.json()["seoWarnings"]
-            .as_u64()
-            .unwrap()
-            >= 1
-    );
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
+        for path in ["/", "/api/ops", "/uploads/x.png", "/__tables/events"] {
+            let reply = request(&harness.router, method.clone(), path).await;
+            assert!(
+                reply.status == StatusCode::METHOD_NOT_ALLOWED
+                    || reply.status == StatusCode::NOT_FOUND,
+                "{method} {path} gave {}",
+                reply.status
+            );
+        }
+    }
+    assert_eq!(harness.shared.lock().revision(), 1);
 }
 
 #[tokio::test]
-async fn uploads_round_trip() {
+async fn uploads_are_served_and_nothing_else_from_disk() {
     let harness = harness();
-    let upload = |name: &str, content_type: &str, body: &'static [u8]| {
-        let request = editor_request(Method::POST, &format!("/api/uploads?name={name}"))
-            .header(header::ORIGIN, format!("http://{EDITOR}"))
-            .header(header::CONTENT_TYPE, content_type)
-            .body(Body::from(body))
-            .unwrap();
-        send(&harness.editor, request)
-    };
-    let stored = upload("My%20Logo.SVG", "application/octet-stream", b"<svg/>").await;
-    assert_eq!(stored.status, StatusCode::OK, "{}", stored.text());
-    assert_eq!(stored.json()["result"]["url"], "/uploads/my-logo.svg");
-    assert_eq!(
-        upload("x.png", "image/png", b"x").await.status,
-        StatusCode::UNSUPPORTED_MEDIA_TYPE
-    );
-    assert_eq!(
-        upload("x.png", "application/octet-stream", b"")
-            .await
-            .status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-
-    let list = get(&harness.editor, EDITOR, "/api/uploads").await.json();
-    assert_eq!(list["uploads"][0]["name"], "my-logo.svg");
-    assert_eq!(list["uploads"][0]["mimeType"], "image/svg+xml");
-
-    let served = get(&harness.preview, PREVIEW, "/uploads/my-logo.svg").await;
+    harness
+        .shared
+        .change(|w| w.add_upload("My Logo.SVG", b"<svg/>"))
+        .unwrap();
+    let served = get(&harness.router, "/uploads/my-logo.svg").await;
     assert_eq!(served.status, StatusCode::OK);
     assert_eq!(served.headers[header::CONTENT_TYPE], "image/svg+xml");
     assert_eq!(served.body, b"<svg/>");
@@ -375,37 +170,73 @@ async fn uploads_round_trip() {
         "/uploads/../site.json.cms",
         "/uploads/%2e%2e/site.json.cms",
         "/uploads/..%2Fsite.json.cms",
+        "/uploads/..%5Csite.json.cms",
+        "/site.json.cms",
+        "/.tables/site/history.json",
     ] {
-        let reply = get(&harness.preview, PREVIEW, path).await;
+        let reply = get(&harness.router, path).await;
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
         assert!(!reply.text().contains("\"pages\""), "{path}");
     }
-
-    let request = editor_request(Method::DELETE, "/api/uploads/my-logo.svg")
-        .header(header::ORIGIN, format!("http://{EDITOR}"))
-        .body(Body::empty())
+    harness
+        .shared
+        .change(|w| w.delete_upload("my-logo.svg"))
         .unwrap();
-    assert_eq!(send(&harness.editor, request).await.status, StatusCode::OK);
     assert_eq!(
-        get(&harness.preview, PREVIEW, "/uploads/my-logo.svg")
-            .await
-            .status,
+        get(&harness.router, "/uploads/my-logo.svg").await.status,
         StatusCode::NOT_FOUND
     );
 }
 
 #[tokio::test]
-async fn preview_serves_assets_and_a_not_found_page() {
+async fn assets_and_the_not_found_page() {
     let harness = harness();
-    let css = get(&harness.preview, PREVIEW, "/assets/site.css").await;
+    let css = get(&harness.router, "/assets/site.css").await;
     assert_eq!(css.status, StatusCode::OK);
     assert!(css.headers[header::CONTENT_TYPE]
         .to_str()
         .unwrap()
         .starts_with("text/css"));
-    let bridge = get(&harness.preview, PREVIEW, "/__tables/preview.js").await;
-    assert!(bridge.text().contains("tables:navigated"));
-    let missing = get(&harness.preview, PREVIEW, "/nothing/here/").await;
+    assert!(get(&harness.router, "/__tables/preview.js")
+        .await
+        .text()
+        .contains("EventSource"));
+    let missing = get(&harness.router, "/nothing/here/").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert!(missing.text().contains("Page not found"));
+}
+
+#[tokio::test]
+async fn a_real_listener_serves_the_preview() {
+    let harness = harness();
+    let server =
+        tables_server::PreviewServer::bind(harness.shared.clone(), "127.0.0.1".parse().unwrap(), 0)
+            .await
+            .unwrap();
+    assert!(server.url.starts_with("http://127.0.0.1:"));
+    let addr = server
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(server.run(async {
+        let _ = stopped.await;
+    }));
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    stream
+        .write_all(
+            format!("GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.contains("<title>Site</title>"));
+
+    stop.send(()).unwrap();
+    running.await.unwrap().unwrap();
 }

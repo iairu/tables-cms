@@ -17,10 +17,10 @@ use tables_core::mime::guess_mime_type;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 
-use crate::AppState;
+use crate::Shared;
 
 /// The preview site.
-pub fn router(state: AppState) -> Router {
+pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/__tables/events", get(events))
         .fallback(serve)
@@ -28,9 +28,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// The draft's revision, sent now and again on every change.
-async fn events(
-    State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn events(State(state): State<Shared>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = WatchStream::new(state.revisions()).map(|revision| {
         Ok(Event::default()
             .event("revision")
@@ -57,12 +55,16 @@ fn file_response(status: StatusCode, path: &str, body: Vec<u8>) -> Response {
     response
 }
 
-async fn serve(State(state): State<AppState>, request: Request) -> Response {
+async fn serve(State(state): State<Shared>, request: Request) -> Response {
+    // The preview only reads.
+    if request.method() != axum::http::Method::GET && request.method() != axum::http::Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     let path = request.uri().path().to_string();
     let decoded = percent_decode(&path);
 
     if let Some(name) = decoded.strip_prefix("/uploads/") {
-        let found = state.workspace().upload_path(name);
+        let found = state.lock().upload_path(name);
         if let Some(file) = found {
             if let Ok(bytes) = tokio::fs::read(&file).await {
                 return file_response(StatusCode::OK, name, bytes);
@@ -70,7 +72,7 @@ async fn serve(State(state): State<AppState>, request: Request) -> Response {
         }
     }
 
-    let site = state.workspace().preview();
+    let site = state.lock().preview();
     if let Some((file, bytes)) = site.resolve(&decoded) {
         return file_response(StatusCode::OK, file, bytes.to_vec());
     }

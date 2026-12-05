@@ -1,21 +1,21 @@
-//! The TABLES CMS editor server.
+//! The TABLES CMS preview server.
 //!
-//! One process serves two things on the local machine, on two ports:
+//! The editor is a native window; this crate gives it two things that are
+//! not user interface:
 //!
-//! * the **editor** (the user interface and its JSON API), and
-//! * the **preview** (the draft, built as a real site, changes and all,
-//!   before anything is published).
+//! * [`Workspace`]: a project open for editing, with its history, undo,
+//!   uploads, and publishing to a folder, and
+//! * a small local web server that shows the draft as the real site, in any
+//!   browser, before anything is published. The window draws sections its
+//!   own way while editing; this is where the site is seen exactly as
+//!   visitors will get it.
 //!
-//! They are separate origins on purpose. The preview runs whatever the site
-//! contains, including scripts an imported site may bring along, and a
-//! separate origin keeps those away from the API that edits the project.
-//! The editor shows the preview in a frame and the two talk by messages.
-//!
-//! Nothing here reaches the network: publishing writes a folder on disk.
+//! The server only reads: it has no endpoint that changes the project, so
+//! nothing a previewed site contains (an imported site may bring scripts
+//! along) can edit it. Nothing here reaches the network either: publishing
+//! writes a folder on disk.
 
-pub mod api;
 pub mod preview;
-pub mod ui;
 pub mod workspace;
 
 use std::future::IntoFuture;
@@ -25,50 +25,41 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-pub use workspace::{Workspace, WorkspaceError};
+pub use workspace::{Changes, PublishReport, Workspace, WorkspaceError};
 
-/// What the request handlers share.
+/// A workspace shared between the editor and the preview server.
 #[derive(Clone)]
-pub struct AppState {
+pub struct Shared {
     workspace: Arc<Mutex<Workspace>>,
-    /// The draft's revision, for the preview pages to follow.
+    /// The draft's revision, for open preview pages to follow.
     revision: watch::Sender<u64>,
-    /// The origins of the two listeners: `http://127.0.0.1:4700`.
-    pub editor_origin: String,
-    pub preview_origin: String,
-    /// The `Host` values the editor answers to.
-    allowed_hosts: Arc<Vec<String>>,
 }
 
-impl AppState {
-    pub fn new(workspace: Workspace, editor: SocketAddr, preview: SocketAddr) -> Self {
+impl Shared {
+    pub fn new(workspace: Workspace) -> Self {
         let (revision, _) = watch::channel(workspace.revision());
-        let mut allowed_hosts = vec![editor.to_string()];
-        if editor.ip().is_loopback() {
-            allowed_hosts.push(format!("localhost:{}", editor.port()));
-            allowed_hosts.push(format!("127.0.0.1:{}", editor.port()));
-        }
-        AppState {
+        Shared {
             workspace: Arc::new(Mutex::new(workspace)),
             revision,
-            editor_origin: format!("http://{}", browser_addr(editor)),
-            preview_origin: format!("http://{}", browser_addr(preview)),
-            allowed_hosts: Arc::new(allowed_hosts),
         }
     }
 
-    /// The workspace. A handler that panicked while holding it must not take
+    /// The workspace. A thread that panicked while holding it must not take
     /// the editor down with it, so a poisoned lock is used as it is: every
     /// change is saved before the lock is released.
-    pub fn workspace(&self) -> MutexGuard<'_, Workspace> {
+    pub fn lock(&self) -> MutexGuard<'_, Workspace> {
         self.workspace
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Tells the open preview pages that the draft changed.
-    pub fn announce(&self, revision: u64) {
-        self.revision.send_replace(revision);
+    /// Runs a change on the workspace and tells the open preview pages
+    /// about it, so they reload.
+    pub fn change<T>(&self, run: impl FnOnce(&mut Workspace) -> T) -> T {
+        let mut workspace = self.lock();
+        let result = run(&mut workspace);
+        self.revision.send_replace(workspace.revision());
+        result
     }
 
     pub fn revisions(&self) -> watch::Receiver<u64> {
@@ -76,44 +67,32 @@ impl AppState {
     }
 }
 
-/// The address a browser on this machine should use for a listener: an
-/// "any address" bind is reached through the loopback address.
-fn browser_addr(addr: SocketAddr) -> SocketAddr {
-    if addr.ip().is_unspecified() {
-        let loopback: IpAddr = if addr.is_ipv4() {
-            std::net::Ipv4Addr::LOCALHOST.into()
-        } else {
-            std::net::Ipv6Addr::LOCALHOST.into()
-        };
-        SocketAddr::new(loopback, addr.port())
-    } else {
-        addr
-    }
+/// A preview server, bound and ready to run.
+pub struct PreviewServer {
+    shared: Shared,
+    listener: TcpListener,
+    /// Where a browser on this machine finds the preview.
+    pub url: String,
 }
 
-/// A running editor: the two listeners, bound and ready.
-pub struct Server {
-    pub state: AppState,
-    editor: TcpListener,
-    preview: TcpListener,
-}
-
-impl Server {
-    /// Binds the editor to `port` and the preview to the port after it. Port
-    /// 0 lets the system pick both.
-    pub async fn bind(workspace: Workspace, host: IpAddr, port: u16) -> std::io::Result<Self> {
-        let editor = TcpListener::bind(SocketAddr::new(host, port)).await?;
-        let preview_port = if port == 0 {
-            0
-        } else {
-            port.checked_add(1).unwrap_or(0)
-        };
-        let preview = TcpListener::bind(SocketAddr::new(host, preview_port)).await?;
-        let state = AppState::new(workspace, editor.local_addr()?, preview.local_addr()?);
-        Ok(Server {
-            state,
-            editor,
-            preview,
+impl PreviewServer {
+    /// Binds the preview. Port 0 lets the system pick one.
+    pub async fn bind(shared: Shared, host: IpAddr, port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(SocketAddr::new(host, port)).await?;
+        let mut addr = listener.local_addr()?;
+        if addr.ip().is_unspecified() {
+            // An "any address" bind is reached through the loopback address.
+            let loopback: IpAddr = if addr.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            };
+            addr.set_ip(loopback);
+        }
+        Ok(PreviewServer {
+            shared,
+            listener,
+            url: format!("http://{addr}/"),
         })
     }
 
@@ -122,20 +101,9 @@ impl Server {
         self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
-        let (stop, _) = watch::channel(false);
-        let wait = |mut stopped: watch::Receiver<bool>| async move {
-            let _ = stopped.wait_for(|stopped| *stopped).await;
-        };
-        let editor = axum::serve(self.editor, api::router(self.state.clone()))
-            .with_graceful_shutdown(wait(stop.subscribe()));
-        let preview = axum::serve(self.preview, preview::router(self.state.clone()))
-            .with_graceful_shutdown(wait(stop.subscribe()));
-        let stopper = stop.clone();
-        tokio::spawn(async move {
-            shutdown.await;
-            stopper.send_replace(true);
-        });
-        let (editor, preview) = tokio::join!(editor.into_future(), preview.into_future());
-        editor.and(preview)
+        axum::serve(self.listener, preview::router(self.shared))
+            .with_graceful_shutdown(shutdown)
+            .into_future()
+            .await
     }
 }

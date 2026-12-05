@@ -32,20 +32,16 @@ enum Command {
         /// The project file.
         path: PathBuf,
     },
-    /// Open a project in the editor: a local server with a live preview.
-    Serve {
+    /// Serve the draft of a project as the real site, on this machine only.
+    /// Pages reload when the project file changes hands through the editor.
+    Preview {
         /// The project file.
         path: PathBuf,
-        /// The editor's port; the preview takes the next one.
         #[arg(long, default_value_t = 4700)]
         port: u16,
-        /// The address to listen on. Keep the default unless the browser runs
-        /// on another machine; the editor has no login.
+        /// The address to listen on.
         #[arg(long, default_value = "127.0.0.1")]
         host: std::net::IpAddr,
-        /// Where Publish writes the site; `dist` beside the project file when left out.
-        #[arg(long)]
-        out: Option<PathBuf>,
     },
     /// Build the static site of a project into a folder.
     Build {
@@ -90,12 +86,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::New { path, name } => new_project(&path, name.as_deref()),
         Command::Info { path } => info(&path),
-        Command::Serve {
-            path,
-            port,
-            host,
-            out,
-        } => serve(&path, host, port, out.as_deref()),
+        Command::Preview { path, port, host } => preview(&path, host, port),
         Command::Build { path, out, preview } => build(&path, &out, preview),
         Command::Check { path, strict } => check(&path, strict),
         Command::Migrate { path, output } => migrate(&path, output.as_deref()),
@@ -165,25 +156,16 @@ fn info(path: &Path) -> anyhow::Result<ExitCode> {
     }
 }
 
-fn serve(
-    path: &Path,
-    host: std::net::IpAddr,
-    port: u16,
-    out: Option<&Path>,
-) -> anyhow::Result<ExitCode> {
-    let workspace = tables_server::Workspace::open(path, out)?;
+fn preview(path: &Path, host: std::net::IpAddr, port: u16) -> anyhow::Result<ExitCode> {
+    let shared = tables_server::Shared::new(tables_server::Workspace::open(path, None)?);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let server = tables_server::Server::bind(workspace, host, port)
+        let server = tables_server::PreviewServer::bind(shared, host, port)
             .await
             .with_context(|| format!("cannot listen on {host}:{port}"))?;
-        println!("Editor:  {}", server.state.editor_origin);
-        println!("Preview: {}", server.state.preview_origin);
-        if !host.is_loopback() {
-            println!("warning: the editor has no login; anyone who can reach {host} can edit this project.");
-        }
+        println!("Preview: {}", server.url);
         println!("Press Ctrl+C to stop.");
         server
             .run(async {

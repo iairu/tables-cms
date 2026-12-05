@@ -19,6 +19,7 @@ pub mod blog;
 pub mod i18n;
 pub mod layout;
 pub mod routes;
+pub mod schema;
 pub mod sections;
 pub mod seo;
 pub mod text;
@@ -30,7 +31,7 @@ pub const SITE_CSS: &str = include_str!("../assets/site.css");
 /// The script of every generated site.
 pub const SITE_JS: &str = include_str!("../assets/site.js");
 
-/// The script that connects a preview page to the editor.
+/// The script that reloads a preview page when the draft changes.
 pub const PREVIEW_JS: &str = include_str!("../assets/preview.js");
 /// Where a preview build keeps that script.
 pub const PREVIEW_JS_PATH: &str = "/__tables/preview.js";
@@ -41,10 +42,9 @@ pub enum Mode {
     /// The site as visitors get it.
     #[default]
     Publish,
-    /// The site as the editor shows it before publishing: draft articles are
-    /// included, sections carry their ids, every page is marked as not to be
-    /// indexed, and each page loads the script that connects it to the
-    /// editor.
+    /// The site before publishing: draft articles are included, every page
+    /// is marked as not to be indexed, and each page loads a script that
+    /// reloads it when the draft changes.
     Preview,
 }
 

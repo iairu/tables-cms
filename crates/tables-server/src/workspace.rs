@@ -610,7 +610,7 @@ mod tests {
             home.contains("index, follow"),
             "the published site is indexable"
         );
-        assert!(!home.contains("data-section-id"));
+        assert!(!home.contains("__tables"));
         assert!(!workspace.has_unpublished_changes());
         assert!(workspace.changes().items.is_empty());
 

@@ -265,7 +265,6 @@ fn sections_render() {
         !shows.contains("Mystery"),
         "unknown kinds are left out of a published site"
     );
-    assert!(!shows.contains("data-section-id"));
 }
 
 #[test]
@@ -377,14 +376,10 @@ fn languages_get_their_own_addresses() {
 }
 
 #[test]
-fn preview_shows_drafts_marks_sections_and_is_never_indexed() {
+fn preview_shows_drafts_and_is_never_indexed() {
     let project = sample();
     let site = preview(&project);
     let home = site.text("index.html").unwrap();
-    let id = &project.pages[0].sections[0].id;
-    assert!(home.contains(&format!(
-        "<div class=\"tables-section\" data-section-id=\"{id}\" data-section-kind=\"TitleSlide\">"
-    )));
     assert!(home.contains("<meta name=\"robots\" content=\"noindex, nofollow\">"));
     assert!(site
         .text("blog/work-in-progress/index.html")
@@ -398,7 +393,7 @@ fn preview_shows_drafts_marks_sections_and_is_never_indexed() {
     assert!(site
         .text("__tables/preview.js")
         .unwrap()
-        .contains("tables:select"));
+        .contains("EventSource"));
     let live = published(&project);
     assert!(live.text("__tables/preview.js").is_none());
     assert!(!live.text("index.html").unwrap().contains("__tables"));

@@ -43,16 +43,7 @@ pub const KINDS: &[&str] = &[
 pub fn render_sections(ctx: &Context, sections: &[Section], state: &mut PageState) -> Markup {
     html! {
         @for section in sections {
-            @let body = render_section(ctx, section, state);
-            @if ctx.mode == Mode::Preview {
-                // A wrapper without a box of its own, so the editor can find
-                // the section in the preview without changing the layout.
-                div.tables-section data-section-id=(section.id) data-section-kind=(section.kind) {
-                    (body)
-                }
-            } @else {
-                (body)
-            }
+            (render_section(ctx, section, state))
         }
     }
 }

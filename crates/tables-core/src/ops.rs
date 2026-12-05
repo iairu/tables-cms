@@ -384,15 +384,7 @@ fn apply_in_place(project: &mut Project, op: Op) -> Result<Applied> {
                 translation.seo = Some(seo).filter(|s| !s.is_empty());
             }
             if copy_sections && translation.sections.as_ref().is_none_or(Vec::is_empty) {
-                translation.sections = Some(
-                    own_sections
-                        .into_iter()
-                        .map(|section| Section {
-                            id: new_id(),
-                            ..section
-                        })
-                        .collect(),
-                );
+                translation.sections = Some(own_sections);
             }
             target.updated_at = now;
             let label = format!("Changed the {lang} translation of {}", target.title);
@@ -621,7 +613,8 @@ fn section_position(sections: &[Section], id: &str) -> Result<usize> {
 
 /// The sections of a page to edit, with the page title: the page's own, or
 /// one language's. A language that has no sections of its own yet gets a copy
-/// of the page's, so that editing it never changes the other languages.
+/// of the page's (same ids), so that editing it never changes the other
+/// languages.
 fn sections_mut<'a>(
     project: &'a mut Project,
     page: &str,
@@ -639,14 +632,7 @@ fn sections_mut<'a>(
             let own = page.sections.clone();
             let translation: &mut PageTranslation =
                 page.translations.entry(lang.to_string()).or_default();
-            let sections = translation.sections.get_or_insert_with(|| {
-                own.into_iter()
-                    .map(|section| Section {
-                        id: new_id(),
-                        ..section
-                    })
-                    .collect()
-            });
+            let sections = translation.sections.get_or_insert(own);
             Ok((format!("{title} ({lang})"), sections))
         }
     }
@@ -1012,7 +998,10 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(translated.len(), 1);
-        assert_ne!(translated[0].id, section);
+        assert_eq!(
+            translated[0].id, section,
+            "a copy keeps the ids, so a selection carries over"
+        );
 
         apply(
             &mut project,
