@@ -16,7 +16,8 @@ use crate::canvas::{self, Canvas};
 use crate::editor::{Action, Device, Editor, View};
 use crate::inspector::{self, caption, small_button};
 use crate::panels;
-use crate::prefs::Prefs;
+use crate::prefs::{Prefs, SitePrefs, TokenSource};
+use crate::publish::{self, Job};
 use crate::theme::{self, body, mono, semi, Mode, PAL};
 
 /// Projects opened lately, newest first.
@@ -81,6 +82,20 @@ pub struct Options {
     pub view: Option<View>,
     /// Do not read or write the list of recent projects.
     pub no_recent: bool,
+    /// Show the publishing bar standing still at this share (0 to 100), for
+    /// a picture of the window. Nothing is sent anywhere.
+    pub publishing: Option<u32>,
+    /// Open the software settings (`software`), the project settings
+    /// (`project`) or the about box (`about`) for a picture of the window.
+    pub dialog: Option<String>,
+}
+
+/// A box over the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Software,
+    Project,
+    About,
 }
 
 pub struct App {
@@ -92,6 +107,11 @@ pub struct App {
     problem: Option<String>,
     shot: Option<Shot>,
     prefs: Prefs,
+    dialog: Option<Dialog>,
+    /// Whether the tokens in the open box are shown as written.
+    show_tokens: bool,
+    /// The deployment that is running, or the last one until dismissed.
+    job: Option<Job>,
 }
 
 impl App {
@@ -118,6 +138,14 @@ impl App {
                 }
                 prefs
             },
+            dialog: match options.dialog.as_deref() {
+                Some("software") => Some(Dialog::Software),
+                Some("project") => Some(Dialog::Project),
+                Some("about") => Some(Dialog::About),
+                _ => None,
+            },
+            show_tokens: false,
+            job: None,
             shot: options.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
@@ -153,6 +181,19 @@ impl App {
                     .and_then(|page| page.sections.get(number.saturating_sub(1)))
                     .map(|section| section.id.clone());
                 editor.reveal = true;
+            }
+            if let Some(share) = options.publishing {
+                let project = publish::vercel_project(&editor.snap.project);
+                let total = 48_u64 * 1_048_576;
+                app.job = Some(Job::still(
+                    &project,
+                    tables_deploy::Progress::Uploading {
+                        done: (share as usize * 214) / 100,
+                        total: 214,
+                        bytes_done: total * u64::from(share.min(100)) / 100,
+                        bytes_total: total,
+                    },
+                ));
             }
         }
         app
@@ -217,9 +258,22 @@ impl App {
     /// Draws one frame and applies what was asked for in it.
     pub fn frame(&mut self, ui: &mut Ui) {
         resize_edges(ui);
+        let deploying = self.job.as_ref().is_some_and(Job::running);
+        if let Some(editor) = &mut self.editor {
+            editor.can_deploy = self.prefs.credentials(&editor.path).is_some();
+            editor.deploying = deploying;
+        }
+        if let Some(job) = &self.job {
+            if publish::bar(ui, job).dismiss {
+                self.job = None;
+            }
+        }
         let Some(editor) = &self.editor else {
             let mut chrome = Chrome::default();
+            let mut none = Vec::new();
             bare_title_bar(ui, &mut chrome);
+            menu_bar(ui, None, &mut none, &mut chrome);
+            self.dialogs(ui, &mut none, &mut chrome);
             self.chrome(ui, chrome);
             self.welcome(ui);
             return;
@@ -232,7 +286,9 @@ impl App {
 
         shortcuts(ui, editor, &mut actions);
         top_bar(ui, editor, &mut actions, &mut close, &mut chrome);
+        menu_bar(ui, Some(editor), &mut actions, &mut chrome);
         status_bar(ui, editor);
+        self.dialogs(ui, &mut actions, &mut chrome);
         self.left_panel(ui, &mut actions);
         let Some(editor) = &self.editor else { return };
         if editor.view != View::Page {
@@ -279,18 +335,106 @@ impl App {
             editor.focus_editing = false;
             editor.reveal = false;
             for action in actions {
-                editor.apply(action);
+                match action {
+                    Action::Deploy => chrome.deploy = true,
+                    Action::OpenSettings(project) => {
+                        chrome.dialog = Some(if project {
+                            Dialog::Project
+                        } else {
+                            Dialog::Software
+                        });
+                    }
+                    other => editor.apply(other),
+                }
             }
             if editor.current_status().is_some() {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        if close {
+        if chrome.deploy {
+            self.deploy(ui.ctx(), None);
+        }
+        if close || chrome.close_site {
             self.editor = None;
             self.new_page = None;
         }
         self.chrome(ui, chrome);
+    }
+
+    /// Builds the site and sends it to Vercel, with the site's token or
+    /// else the software's. `transport` stands in for Vercel in tests.
+    fn deploy(
+        &mut self,
+        ctx: &egui::Context,
+        transport: Option<Box<dyn tables_deploy::Transport + Send>>,
+    ) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if self.job.as_ref().is_some_and(Job::running) {
+            return;
+        }
+        let Some(credentials) = self.prefs.credentials(&editor.path) else {
+            editor.fail("There is no Vercel API token. Add one in Settings to publish.");
+            return;
+        };
+        editor.apply(Action::Publish);
+        if editor.current_status().is_some_and(|status| status.error) {
+            return;
+        }
+        let target = tables_deploy::Target {
+            project: publish::vercel_project(&editor.snap.project),
+            production: true,
+        };
+        let transport = transport.unwrap_or_else(|| {
+            Box::new(tables_deploy::Vercel::new(
+                &credentials.token,
+                &credentials.team,
+            ))
+        });
+        self.job = Some(Job::start(
+            ctx.clone(),
+            editor.out_dir.clone(),
+            target,
+            transport,
+            tables_deploy::Patience::default(),
+        ));
+    }
+
+    /// The box that is open, if any.
+    fn dialogs(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, chrome: &mut Chrome) {
+        let Some(dialog) = self.dialog else { return };
+        let frame = Frame::new()
+            .fill(PAL.panel)
+            .stroke(Stroke::new(1.0, PAL.line_strong))
+            .inner_margin(Margin::same(22));
+        let editor = self.editor.as_ref();
+        let prefs = &mut self.prefs;
+        let show = &mut self.show_tokens;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("dialog"))
+            .frame(frame)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                match dialog {
+                    Dialog::Software => software_settings(ui, prefs, show, chrome),
+                    Dialog::Project => project_settings(ui, prefs, show, editor, actions, chrome),
+                    Dialog::About => about(ui),
+                }
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || modal.should_close() || chrome.dialog_close {
+            self.dialog = None;
+            self.show_tokens = false;
+            self.prefs.save();
+        }
     }
 
     /// Applies what the title bar asked for.
@@ -302,6 +446,21 @@ impl App {
             };
             self.prefs.set_mode(next);
             theme::set_mode(ui.ctx(), next);
+        }
+        if let Some(dialog) = chrome.dialog {
+            self.dialog = Some(dialog);
+        }
+        if chrome.open_file {
+            let picked = rfd::FileDialog::new()
+                .set_title("Open a TABLES CMS project")
+                .add_filter("TABLES CMS project", &["cms", "json"])
+                .pick_file();
+            if let Some(path) = picked {
+                self.open(&path);
+            }
+        }
+        if chrome.quit {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -505,6 +664,12 @@ fn segments<T: Copy + PartialEq>(ui: &mut Ui, current: T, options: &[(T, &str)])
 #[derive(Default)]
 struct Chrome {
     toggle_theme: bool,
+    dialog: Option<Dialog>,
+    open_file: bool,
+    close_site: bool,
+    quit: bool,
+    deploy: bool,
+    dialog_close: bool,
 }
 
 /// How close to the edge of the window the pointer resizes it.
@@ -690,6 +855,339 @@ fn bare_title_bar(ui: &mut Ui, chrome: &mut Chrome) {
         });
 }
 
+/// The menu under the header: everything the software does, by name.
+fn menu_bar(ui: &mut Ui, editor: Option<&Editor>, actions: &mut Vec<Action>, chrome: &mut Chrome) {
+    let item = |ui: &mut Ui, enabled: bool, name: &str, keys: &str| -> bool {
+        let mut button = egui::Button::new(RichText::new(name).font(body(12.5)));
+        if !keys.is_empty() {
+            button = button.shortcut_text(RichText::new(keys).font(mono(10.0)));
+        }
+        let clicked = ui.add_enabled(enabled, button).clicked();
+        if clicked {
+            ui.close();
+        }
+        clicked
+    };
+    let command = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    egui::Panel::top("menu")
+        .exact_size(26.0)
+        .frame(
+            Frame::new()
+                .fill(PAL.panel)
+                .inner_margin(Margin::symmetric(6, 0)),
+        )
+        .show(ui, |ui| {
+            let top = ui.max_rect().expand2(vec2(6.0, 0.0));
+            ui.painter().line_segment(
+                [top.left_top(), top.right_top()],
+                Stroke::new(1.0, PAL.line),
+            );
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let title = |name: &str| RichText::new(name).font(body(12.5)).color(PAL.text_soft);
+                let snap = editor.map(|editor| &editor.snap);
+                ui.menu_button(title("File"), |ui| {
+                    if item(ui, true, "Open a project file…", "") {
+                        chrome.open_file = true;
+                    }
+                    if item(ui, editor.is_some(), "Close the site", "") {
+                        chrome.close_site = true;
+                    }
+                    ui.separator();
+                    if item(ui, editor.is_some(), "Preview in browser", "") {
+                        actions.push(Action::OpenPreview);
+                    }
+                    let ready = editor.is_some_and(|editor| editor.can_deploy && !editor.deploying);
+                    if item(ui, ready, "Publish to Vercel", "") {
+                        actions.push(Action::Deploy);
+                    }
+                    if item(ui, editor.is_some(), "Export the site to a folder", "") {
+                        actions.push(Action::Publish);
+                    }
+                    let exported = snap.is_some_and(|snap| snap.ever_published);
+                    if item(ui, exported, "Open the exported folder", "") {
+                        actions.push(Action::OpenOutputFolder);
+                    }
+                    ui.separator();
+                    if item(ui, true, "Quit", "") {
+                        chrome.quit = true;
+                    }
+                });
+                ui.menu_button(title("Edit"), |ui| {
+                    let undo = snap.is_some_and(|snap| snap.can_undo);
+                    let redo = snap.is_some_and(|snap| snap.can_redo);
+                    if item(ui, undo, "Undo", &format!("{command}+Z")) {
+                        actions.push(Action::Undo);
+                    }
+                    if item(ui, redo, "Redo", &format!("{command}+Shift+Z")) {
+                        actions.push(Action::Redo);
+                    }
+                    ui.separator();
+                    let selected = editor.and_then(|editor| {
+                        Some((editor.selected.clone()?, editor.page.clone()?, editor))
+                    });
+                    if item(ui, selected.is_some(), "Delete the section", "Delete") {
+                        if let Some((section, page, editor)) = selected {
+                            actions.push(Action::Apply(Op::DeleteSection {
+                                page,
+                                lang: editor.op_lang(),
+                                section,
+                            }));
+                        }
+                    }
+                    let discard = snap.is_some_and(|snap| snap.ever_published && snap.unpublished);
+                    if item(ui, discard, "Discard changes since the last publish", "") {
+                        actions.push(Action::Discard);
+                    }
+                });
+                ui.menu_button(title("View"), |ui| {
+                    for device in Device::ALL {
+                        let on = editor.is_some_and(|editor| editor.device == device);
+                        let name = format!("{}{}", if on { "• " } else { "   " }, device.label());
+                        if item(ui, editor.is_some(), &name, "") {
+                            actions.push(Action::SetDevice(device));
+                        }
+                    }
+                    ui.separator();
+                    let look = match theme::mode() {
+                        Mode::Dark => "Light look",
+                        Mode::Light => "Dark look",
+                    };
+                    if item(ui, true, look, "") {
+                        chrome.toggle_theme = true;
+                    }
+                });
+                ui.menu_button(title("Site"), |ui| {
+                    if item(ui, editor.is_some(), "Pages", "") {
+                        if let Some(page) = editor.and_then(|editor| editor.page.clone()) {
+                            actions.push(Action::SelectPage(page));
+                        }
+                    }
+                    for (view, name) in View::SITE {
+                        if item(ui, editor.is_some(), name, "") {
+                            actions.push(Action::SetView(view));
+                        }
+                    }
+                });
+                ui.menu_button(title("Settings"), |ui| {
+                    if item(ui, editor.is_some(), "Project settings…", "") {
+                        chrome.dialog = Some(Dialog::Project);
+                    }
+                    if item(ui, true, "Software settings…", "") {
+                        chrome.dialog = Some(Dialog::Software);
+                    }
+                });
+                ui.menu_button(title("Help"), |ui| {
+                    if item(ui, true, "Documentation", "") {
+                        let _ = open::that("https://github.com/iairu/tables-cms#readme");
+                    }
+                    if item(ui, true, "About TABLES CMS", "") {
+                        chrome.dialog = Some(Dialog::About);
+                    }
+                });
+            });
+        });
+}
+
+fn dialog_title(ui: &mut Ui, text: &str, about: &str) {
+    ui.label(RichText::new(text).font(semi(17.0)).color(PAL.text));
+    if !about.is_empty() {
+        inspector::hint(ui, about);
+    }
+    ui.add_space(10.0);
+}
+
+/// A field for a secret: dots unless shown. True when it was changed.
+fn token_field(ui: &mut Ui, value: &mut String, show: bool, hint: &str) -> bool {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .password(!show)
+            .hint_text(hint)
+            .font(mono(12.0))
+            .desired_width(f32::INFINITY),
+    )
+    .changed()
+}
+
+fn line_field(ui: &mut Ui, value: &mut String, hint: &str) -> bool {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY),
+    )
+    .changed()
+}
+
+fn software_settings(ui: &mut Ui, prefs: &mut Prefs, show: &mut bool, chrome: &mut Chrome) {
+    dialog_title(
+        ui,
+        "Software settings",
+        "For every site on this computer. Kept in your user folder, never in a project file.",
+    );
+    caption(ui, "Look");
+    let looks = [(Mode::Dark, "Dark"), (Mode::Light, "Light")];
+    if segments(ui, theme::mode(), &looks).is_some() {
+        chrome.toggle_theme = true;
+    }
+    ui.add_space(10.0);
+    caption(ui, "Vercel API token");
+    token_field(
+        ui,
+        &mut prefs.vercel_token,
+        *show,
+        "Paste a token from vercel.com/account/tokens",
+    );
+    inspector::hint(
+        ui,
+        "Used to publish every site that has no token of its own in its project settings.",
+    );
+    ui.add_space(6.0);
+    caption(ui, "Vercel team (optional)");
+    line_field(
+        ui,
+        &mut prefs.vercel_team,
+        "team_… or empty for a personal account",
+    );
+    ui.add_space(4.0);
+    ui.checkbox(show, "Show the token");
+}
+
+fn project_settings(
+    ui: &mut Ui,
+    prefs: &mut Prefs,
+    show: &mut bool,
+    editor: Option<&Editor>,
+    actions: &mut Vec<Action>,
+    chrome: &mut Chrome,
+) {
+    let Some(editor) = editor else {
+        dialog_title(ui, "Project settings", "Open a site first.");
+        return;
+    };
+    let project = &editor.snap.project;
+    dialog_title(
+        ui,
+        "Project settings",
+        &format!("How {} is published.", tables_site::seo::site_name(project)),
+    );
+    caption(ui, "Vercel project");
+    let mut name = project
+        .settings
+        .extra
+        .get(publish::PROJECT_KEY)
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if line_field(ui, &mut name, &publish::vercel_project(project)) {
+        let mut patch = serde_json::Map::new();
+        let value = if name.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::Value::String(name)
+        };
+        patch.insert(publish::PROJECT_KEY.to_string(), value);
+        actions.push(Action::Type(
+            Op::UpdateSettings { patch },
+            publish::PROJECT_KEY.to_string(),
+        ));
+    }
+    inspector::hint(
+        ui,
+        "The name of the project on Vercel. Left empty, it is made from the domain. A project that does not exist yet is created by the first publish.",
+    );
+    ui.add_space(10.0);
+    caption(ui, "Vercel API token for this site (optional)");
+    let mut site = prefs.site(&editor.path);
+    let mut changed = token_field(
+        ui,
+        &mut site.vercel_token,
+        *show,
+        "Empty: the software's token is used",
+    );
+    ui.add_space(6.0);
+    caption(ui, "Vercel team for this token (optional)");
+    changed |= line_field(
+        ui,
+        &mut site.vercel_team,
+        "team_… or empty for a personal account",
+    );
+    if changed {
+        prefs.set_site(
+            &editor.path,
+            SitePrefs {
+                vercel_token: site.vercel_token,
+                vercel_team: site.vercel_team,
+            },
+        );
+    }
+    ui.add_space(4.0);
+    ui.checkbox(show, "Show the token");
+    ui.add_space(8.0);
+    let (text, colour) = match prefs.credentials(&editor.path).map(|found| found.source) {
+        Some(TokenSource::Site) => ("This site is published with its own token.", PAL.ok),
+        Some(TokenSource::Software) => (
+            "This site is published with the token from the software settings.",
+            PAL.ok,
+        ),
+        None => (
+            "There is no token here or in the software settings, so Publish is switched off.",
+            PAL.warn,
+        ),
+    };
+    ui.add(egui::Label::new(RichText::new(text).font(body(12.0)).color(colour)).wrap());
+    inspector::hint(
+        ui,
+        "The token is kept in your user folder on this computer, not in the project file, so the project can be shared safely.",
+    );
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if small_button(ui, "Software settings").clicked() {
+            chrome.dialog = Some(Dialog::Software);
+        }
+        if small_button(ui, "Name, domain, languages and branding").clicked() {
+            actions.push(Action::SetView(View::Settings));
+            chrome.dialog_close = true;
+        }
+    });
+}
+
+fn about(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        mark(ui);
+        ui.label(RichText::new("TABLES CMS").font(semi(17.0)).color(PAL.text));
+    });
+    ui.label(
+        RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+            .font(mono(10.5))
+            .color(PAL.text_faint),
+    );
+    ui.add_space(8.0);
+    inspector::label(
+        ui,
+        "A visual editor for static websites. A site is one project file with an uploads folder beside it; the finished site is plain HTML with its SEO built in.",
+    );
+    ui.add_space(8.0);
+    caption(ui, "Keys");
+    for (keys, what) in [
+        ("Ctrl+Z", "Undo"),
+        ("Ctrl+Shift+Z", "Redo"),
+        ("Delete", "Delete the selected section"),
+        ("Escape", "Leave the selected section"),
+    ] {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                vec2(110.0, 16.0),
+                egui::Label::new(RichText::new(keys).font(mono(10.5)).color(PAL.text_soft)),
+            );
+            ui.label(RichText::new(what).font(body(12.0)).color(PAL.text_soft));
+        });
+    }
+}
+
 fn top_bar(
     ui: &mut Ui,
     editor: &Editor,
@@ -745,14 +1243,19 @@ fn top_bar(
                     )
                     .fill(PAL.accent);
                     if ui
-                        .add_enabled(snap.unpublished || !snap.ever_published, publish)
+                        .add_enabled(editor.can_deploy && !editor.deploying, publish)
                         .on_hover_text(format!(
-                            "Write the finished site to {}",
-                            editor.out_dir.display()
+                            "Build the site and send it to Vercel, as the project {}",
+                            publish::vercel_project(&snap.project)
                         ))
+                        .on_disabled_hover_text(if editor.deploying {
+                            "The site is on its way to Vercel."
+                        } else {
+                            "Publishing needs a Vercel API token. Add one under Settings in the menu."
+                        })
                         .clicked()
                     {
-                        actions.push(Action::Publish);
+                        actions.push(Action::Deploy);
                     }
                     if ui
                         .button("Preview in browser")
@@ -1232,6 +1735,111 @@ mod tests {
         let pages = editor.snap.project.pages[0].id.clone();
         editor.apply(Action::SelectPage(pages));
         assert_eq!(editor.view, View::Page);
+    }
+
+    #[test]
+    fn the_menu_and_every_box_draw() {
+        let ctx = context();
+        let mut bare = App::new(Options {
+            no_recent: true,
+            dialog: Some("software".into()),
+            ..Options::default()
+        });
+        draw(&ctx, &mut bare, 1280.0);
+        let (_dir, editor) = demo();
+        let mut app = app_with(editor);
+        for dialog in [Dialog::Software, Dialog::Project, Dialog::About] {
+            app.dialog = Some(dialog);
+            draw(&ctx, &mut app, 1440.0);
+        }
+        // The settings are opened from the review page too.
+        app.dialog = None;
+        app.editor_mut()
+            .unwrap()
+            .apply(Action::SetView(View::Review));
+        draw(&ctx, &mut app, 1440.0);
+        assert!(!app.editor().unwrap().can_deploy);
+    }
+
+    #[test]
+    fn publishing_needs_a_token_and_reports_until_the_site_is_live() {
+        use crate::publish::tests::Fake;
+        let ctx = context();
+        let (_dir, editor) = demo();
+        let path = editor.path.clone();
+        let mut app = app_with(editor);
+
+        // Without a token nothing starts, and Publish is switched off.
+        draw(&ctx, &mut app, 1440.0);
+        assert!(!app.editor().unwrap().can_deploy);
+        app.deploy(&ctx, Some(Box::new(Fake::default())));
+        assert!(app.job.is_none());
+        assert!(app.editor().unwrap().current_status().unwrap().error);
+
+        // The software's token switches it on.
+        app.prefs.vercel_token = "software-token".into();
+        draw(&ctx, &mut app, 1440.0);
+        assert!(app.editor().unwrap().can_deploy);
+
+        let fake = Fake::default();
+        let (uploads, bodies) = (fake.uploads.clone(), fake.bodies.clone());
+        app.deploy(&ctx, Some(Box::new(fake)));
+        let job = app.job.as_mut().expect("the deployment started");
+        assert_eq!(job.project, "demo");
+        job.wait();
+        let state = job.state();
+        assert_eq!(state.outcome, Some(Ok("https://demo.vercel.app".into())));
+        assert_eq!(
+            state.progress,
+            Some(tables_deploy::Progress::Ready {
+                url: "https://demo.vercel.app".into()
+            })
+        );
+        // Every file of the finished site was named, and the missing sent.
+        let body = bodies.lock().unwrap()[0].clone();
+        let files: Vec<&str> = body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["file"].as_str().unwrap())
+            .collect();
+        assert!(files.contains(&"index.html") && files.contains(&"assets/site.css"));
+        assert_eq!(body["target"], "production");
+        assert!(!uploads.lock().unwrap().is_empty());
+        assert!(app.editor().unwrap().snap.ever_published);
+        // The bar draws the result and stays until dismissed.
+        draw(&ctx, &mut app, 1440.0);
+        assert!(app.job.is_some() && !app.editor().unwrap().deploying);
+
+        // A refused token is said in the bar.
+        app.prefs.set_site(
+            &path,
+            SitePrefs {
+                vercel_token: "site-token".into(),
+                vercel_team: String::new(),
+            },
+        );
+        app.deploy(
+            &ctx,
+            Some(Box::new(Fake {
+                refuse: true,
+                ..Fake::default()
+            })),
+        );
+        let job = app.job.as_mut().unwrap();
+        job.wait();
+        assert!(job.state().outcome.unwrap().unwrap_err().contains("token"));
+        draw(&ctx, &mut app, 1440.0);
+
+        // A bar standing still, for pictures.
+        app.job = Some(Job::still(
+            "demo",
+            tables_deploy::Progress::Processing {
+                state: "BUILDING".into(),
+            },
+        ));
+        draw(&ctx, &mut app, 1440.0);
+        assert!(app.editor().unwrap().deploying);
     }
 
     #[test]
