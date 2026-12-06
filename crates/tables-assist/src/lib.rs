@@ -10,6 +10,7 @@
 //! tests use their own. Nothing leaves the computer: Ollama is local.
 
 pub mod ollama;
+pub mod svg;
 pub mod tools;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,7 +76,9 @@ pub fn instructions() -> String {
      Then make the changes with the tools, one call per change, and check a page with read_page when unsure. \
      Write real, specific text for the site in the language its author writes in, never placeholder text. \
      Give every page an SEO title (about 60 characters) and description (50 to 160 characters) with update_page. \
-     Images must be addresses of files that exist under files in read_site, or full https addresses the author gave; never invent a file. \
+     Images must be addresses of files that exist under files in read_site, or full https addresses the author gave; never invent an address. \
+     You can make pictures yourself, as SVG drawings only: when the author asks for an icon, a logo, an illustration or any picture that is not among the files, write the SVG markup and store it with create_svg_image, then put the address it returns into the section's image field. \
+     Never ask the author to upload a picture you could draw, and never say you cannot make images. Photographs are the one thing you cannot make; say so and offer a drawing. \
      Section content goes inside `fields`, under the exact keys section_kinds lists; text is plain text in quotes, never an object. \
      After add_section and update_section, look at the section in the answer: if it has a warning or empty fields, fill them before going on. \
      Never say a page is filled unless the tool answers showed its text. \
@@ -207,6 +210,84 @@ mod tests {
                 calls => json!({"role": "assistant", "content": "", "tool_calls": calls}),
             })
         }
+    }
+
+    #[test]
+    fn the_assistant_draws_a_picture_and_puts_it_on_a_page() {
+        let (_dir, shared) = site();
+        let smiley = r##"<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="45" fill="#fc0"/>
+            <circle cx="35" cy="40" r="5"/><circle cx="65" cy="40" r="5"/>
+            <path d="M30 60 Q50 80 70 60" fill="none" stroke="#000" stroke-width="4"/></svg>"##;
+
+        // What could run a script never becomes a file.
+        let refused = tools::run(
+            &shared,
+            "create_svg_image",
+            &json!({"name": "bad", "svg": "<svg viewBox='0 0 1 1'><script>x()</script><rect/></svg>"}),
+        );
+        assert!(refused.failed, "{refused:?}");
+        assert!(shared.lock().uploads().unwrap().is_empty());
+        let nothing = tools::run(&shared, "create_svg_image", &json!({"name": "none"}));
+        assert!(nothing.failed);
+
+        let drawn = tools::run(
+            &shared,
+            "create_svg_image",
+            &json!({"name": "Smiley Face.svg", "svg": smiley}),
+        );
+        assert!(!drawn.failed, "{drawn:?}");
+        assert!(drawn.changed);
+        assert_eq!(drawn.answer["address"], "/uploads/smiley-face.svg");
+        assert_eq!(drawn.line, "Drew the picture smiley-face.svg");
+        let stored = {
+            let workspace = shared.lock();
+            let path = workspace.upload_path("smiley-face.svg").unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        assert!(stored.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+
+        // A second drawing of the same name gets a name of its own.
+        let again = tools::run(
+            &shared,
+            "create_svg_image",
+            &json!({"filename": "smiley-face", "content": smiley}),
+        );
+        assert_eq!(again.answer["address"], "/uploads/smiley-face-2.svg");
+
+        // The address is taken by an image field and reaches the built site.
+        let placed = tools::run(
+            &shared,
+            "add_section",
+            &json!({"page": "home", "kind": "Split", "fields": {
+                "heading": "Hello", "image": "/uploads/smiley-face.svg", "imageAlt": "A smiling face"
+            }}),
+        );
+        assert!(!placed.failed, "{placed:?}");
+        // A title slide shows its picture as the background; "image" finds it.
+        let slide = tools::run(
+            &shared,
+            "add_section",
+            &json!({"page": "home", "kind": "TitleSlide", "fields": {
+                "heading": "Welcome", "image": "/uploads/smiley-face-2.svg"
+            }}),
+        );
+        assert!(!slide.failed, "{slide:?}");
+        assert_eq!(
+            slide.answer["section"]["fields"]["backgroundImage"],
+            "/uploads/smiley-face-2.svg"
+        );
+        let workspace = shared.lock();
+        let site = workspace.preview();
+        let home = String::from_utf8_lossy(&site.files["index.html"]).to_string();
+        assert!(home.contains("/uploads/smiley-face.svg"), "{home}");
+
+        // The model is told it can draw, and what to do without a file.
+        assert!(instructions().contains("create_svg_image"));
+        let names: Vec<String> = tools::definitions()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"create_svg_image".to_string()));
     }
 
     fn site() -> (tempfile::TempDir, Shared) {

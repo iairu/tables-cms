@@ -41,7 +41,7 @@ at the repository root:
 | `crates/tables-site` | The static site generator: a project in, HTML out. SEO is always built in (title, description, canonical address, Open Graph, structured data, language alternates, sitemap, robots), and `audit` reports what an author still has to write. |
 | `crates/tables-server` | A project open for editing (history, undo, uploads, publishing to a folder) and a read-only local web server that shows the draft as the real site. |
 | `crates/tables-deploy` | Sending a finished site to Vercel through its REST API: files named by SHA-1, only the missing ones uploaded, then waiting while Vercel processes the deployment. Each step is reported, and the network sits behind a trait so the tests use a stand-in. |
-| `crates/tables-assist` | The assistant: a model run by Ollama on the author's computer is given the editor's operations as tools and builds or changes a site in turns. Finds Ollama whether it is installed for Windows or inside WSL. The model sits behind a trait so the tests use a scripted one. |
+| `crates/tables-assist` | The assistant: a model run by Ollama on the author's computer is given the editor's operations as tools and builds or changes a site in turns. It can draw SVG pictures for the site, which are checked before they are stored. Finds Ollama whether it is installed for Windows or inside WSL. The model sits behind a trait so the tests use a scripted one. |
 | `crates/tables-cli` | The `tables` command. |
 | `crates/tables-app` | The editor, `tables-cms`: a native window (egui) that draws the page with its sections and lets you change them in place. |
 
@@ -86,6 +86,8 @@ On the right edge of the window is a chat with an assistant that can build the s
 ![The assistant pane: a request, the steps it took on the site, and its answer](docs/screenshots/assistant.png)
 
 The assistant is a model run by [Ollama](https://ollama.com) on your own computer, so nothing you write leaves it. It works through the same operations as the editor: it can read the site, add, change, move and delete pages and sections of every kind, set the site's name, domain, languages, branding, search and footer, write the SEO title and description of each page, write blog articles, fill data tables, open the preview and export the site. Each step it takes is listed in the chat and is one step of Undo. It cannot publish by itself: it asks, and you press Publish.
+
+The assistant can also make pictures, as SVG drawings only: ask for an icon, a logo or an illustration and it writes the SVG, stores it with the site's files and puts it on the page. A drawing is checked before it is stored: it has to be well-formed, made of shapes, paths, text and gradients, and may not hold scripts, embedded pictures or links to anything outside itself. It cannot make photographs.
 
 Setting it up:
 

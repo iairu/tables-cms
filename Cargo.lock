@@ -3690,6 +3690,7 @@ dependencies = [
 name = "tables-assist"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "roxmltree",
  "serde_json",
  "tables-core",
  "tables-server",

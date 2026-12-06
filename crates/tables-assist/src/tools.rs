@@ -190,6 +190,15 @@ pub fn definitions() -> Vec<Value> {
             json!({"operation": {"type": "object"}}),
             &["operation"],
         ),
+        tool(
+            "create_svg_image",
+            "Makes a picture for the site from SVG markup you write: an icon, a logo, an illustration, a pattern. Stores it with the site's files and answers with its address, which you then put into an image field with add_section or update_section. Only SVG can be made: shapes, paths, text and gradients, with a viewBox; no scripts, no links to other files, no embedded pictures. If the answer is an error, correct the markup and call again.",
+            json!({
+                "name": {"type": "string", "description": "A short file name for the picture, for example bread or smiley-face."},
+                "svg": {"type": "string", "description": "The whole SVG markup, from <svg viewBox=\"...\"> to </svg>."}
+            }),
+            &["name", "svg"],
+        ),
         tool("undo", "Takes back the last change.", json!({}), &[]),
         tool("redo", "Brings back the change just undone.", json!({}), &[]),
         tool(
@@ -343,7 +352,8 @@ fn alias<'a>(fields: &'a [Field], key: &str) -> Option<&'a Field> {
             &["text", "content", "description"]
         }
         "subtitle" | "kicker" | "tagline" | "label" => &["eyebrow", "subtitle", "text"],
-        "picture" | "photo" | "img" | "src" | "imageurl" | "image_url" => &["image", "src"],
+        "image" | "picture" | "photo" | "img" | "src" | "imageurl" | "image_url" | "svg"
+        | "illustration" | "background" => &["image", "src", "backgroundImage", "icon", "logo"],
         "alttext" | "alt_text" | "imagealt" => &["alt"],
         "link" | "href" | "url" => &["link", "url", "href"],
         "cta" | "actions" | "links" => &["buttons", "links"],
@@ -410,7 +420,7 @@ fn fit(field: &Field, value: Value, files: &[String]) -> Result<Value, String> {
                     format!("The uploaded files are: {}", files.join(", "))
                 };
                 return Err(format!(
-                    "There is no file \"{address}\" for the field {}. {have}. Leave the field out; the author adds pictures.",
+                    "There is no file \"{address}\" for the field {}. {have}. Draw the picture with create_svg_image and use the address it answers with, or leave the field out.",
                     field.key
                 ));
             }
@@ -1043,6 +1053,51 @@ pub fn run(shared: &Shared, name: &str, args: &Value) -> Outcome {
                         "Redid the change"
                     }
                     .to_string(),
+                    failed: false,
+                },
+                Err(error) => Outcome::fail(error.to_string()),
+            }
+        }
+        "create_svg_image" => {
+            // Models put the markup under several names.
+            let markup = ["svg", "content", "markup", "code", "source"]
+                .iter()
+                .find_map(|key| text(args, key).filter(|markup| !markup.trim().is_empty()));
+            let Some(markup) = markup else {
+                return Outcome::fail(
+                    "create_svg_image needs `svg`: the whole SVG markup, from <svg to </svg>.",
+                );
+            };
+            let drawing = match crate::svg::clean(markup) {
+                Ok(drawing) => drawing,
+                Err(problem) => return Outcome::fail(problem),
+            };
+            let name = text(args, "name")
+                .or_else(|| text(args, "filename"))
+                .or_else(|| text(args, "file"))
+                .unwrap_or("drawing")
+                .trim();
+            let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+            let stem = name
+                .strip_suffix(".svg")
+                .or_else(|| name.strip_suffix(".SVG"))
+                .unwrap_or(name)
+                .replace('.', "-");
+            let stem = if stem.trim().is_empty() {
+                "drawing".to_string()
+            } else {
+                stem
+            };
+            let file = format!("{stem}.svg");
+            match shared.change(|workspace| workspace.add_upload(&file, drawing.as_bytes())) {
+                Ok(upload) => Outcome {
+                    answer: json!({
+                        "address": upload.url,
+                        "next": "Put this address into the image field of the section that should show the picture.",
+                    }),
+                    changed: true,
+                    ask: None,
+                    line: format!("Drew the picture {}", upload.name),
                     failed: false,
                 },
                 Err(error) => Outcome::fail(error.to_string()),
