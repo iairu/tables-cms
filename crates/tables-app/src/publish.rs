@@ -1,5 +1,5 @@
 //! Publishing to Vercel from the window: the work runs beside the interface
-//! and a bar above the header shows how far it has got.
+//! and a bar under the menu shows how far it has got.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -129,7 +129,7 @@ pub struct BarAsk {
     pub dismiss: bool,
 }
 
-/// The bar above the header: what is being sent, how much of it, and what
+/// The bar under the menu: what is being sent, how much of it, and what
 /// Vercel is doing with it; then the address of the site, or the problem.
 pub fn bar(ui: &mut Ui, job: &Job) -> BarAsk {
     let mut ask = BarAsk::default();
