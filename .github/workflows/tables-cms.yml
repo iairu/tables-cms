@@ -1,7 +1,7 @@
 name: TABLES CMS
 
 # Formatting, lint, tests, release builds and installers (msi for Windows,
-# deb and AppImage for Linux) of the Rust workspace.
+# dmg for macOS, deb and AppImage for Linux) of the Rust workspace.
 #
 # Every build of "main" publishes the installers and the built binaries as a
 # GitHub pre-release named after the build ("build-<number>"). A tag
@@ -117,12 +117,10 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             exe: '.exe'
-          # macOS is switched off until it has been tried on a real Mac. To
-          # bring it back, uncomment this entry.
-          # - name: macOS (Apple silicon)
-          #   os: macos-latest
-          #   target: aarch64-apple-darwin
-          #   exe: ''
+          - name: macOS (Apple silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            exe: ''
     defaults:
       run:
         shell: bash
@@ -182,6 +180,15 @@ jobs:
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             formats: appimage,deb
+          - name: macOS dmg (Apple silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            formats: dmg
+          - name: macOS dmg (Intel)
+            # An Intel runner, so the Intel build is made and tried natively.
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            formats: dmg
     defaults:
       run:
         shell: bash
@@ -232,6 +239,7 @@ jobs:
             target/installers/*.msi
             target/installers/*.deb
             target/installers/*.AppImage
+            target/installers/*.dmg
 
   release:
     name: Publish release
@@ -255,7 +263,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Installers for Windows (msi) and Linux (deb, AppImage), and the plain binaries of both."
+          notes="Installers for Windows (msi), macOS (dmg, Apple silicon and Intel) and Linux (deb, AppImage), and the plain binaries."
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             gh release create "$GITHUB_REF_NAME" release/* \
               --repo "$GITHUB_REPOSITORY" \

@@ -57,6 +57,8 @@ Under the header is a menu: File, Edit, View, Site, Settings and Help. Settings 
 
 Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar under the menu shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
 
+The macOS build is not signed with an Apple developer certificate, so the first time it is opened macOS asks for confirmation: right-click TABLES CMS in Applications and choose Open.
+
 ## The assistant
 
 On the right edge of the window is a chat with an assistant that can build the site for you. It shows by default; Hide in the pane, Assistant in the header or the View menu put it away and bring it back.
@@ -67,15 +69,26 @@ The assistant is a model run by [Ollama](https://ollama.com) on your own compute
 
 Setting it up:
 
-1. Install Ollama, either for Windows or inside WSL, and get a model that can call tools, for example `ollama pull qwen3`.
-2. Open TABLES CMS. It looks for Ollama on this computer (which also reaches Ollama inside WSL through WSL's localhost forwarding), then at the address of the WSL machine, and, when the editor itself runs inside WSL, at the Windows side. `OLLAMA_HOST` is honoured.
-3. If it is not found, write the address under Settings > Software settings. Ollama inside WSL is reachable by address only when it listens on every interface: start it with `OLLAMA_HOST=0.0.0.0 ollama serve`.
+1. Install Ollama (for Windows, for macOS, for Linux, or inside WSL) and get a model that can call tools, for example `ollama pull qwen3`.
+2. Open TABLES CMS. That is all in the usual cases; the editor finds Ollama by itself, and starts it if it is installed but not running.
+
+How it is found, in order: the address under Settings > Software settings, the `OLLAMA_HOST` variable, then this computer. On macOS and Windows the Ollama program is also looked for where its installer puts it, since a program started from the Dock or the Start menu does not see a terminal's `PATH`.
+
+When the editor runs on Windows and Ollama is installed only inside WSL, three ways in are tried:
+
+1. `localhost`, which WSL forwards to Windows unless that was switched off.
+2. The address of the WSL machine. This works when Ollama there listens on every interface (`OLLAMA_HOST=0.0.0.0`).
+3. Through `wsl.exe` itself: each request is handed to `curl` inside WSL, which asks Ollama on WSL's own localhost. This needs no network path between Windows and WSL, so it works whatever the forwarding and firewall settings are. It needs `curl` in the WSL distribution, which Ollama's own installer already uses.
+
+If Ollama inside WSL is not running, the editor starts `ollama serve` there. The default WSL distribution is used. The pane says which way Ollama was reached.
+
+When the editor itself runs inside WSL and Ollama is the Windows program, the Windows side of the WSL network is tried too.
 
 The model is chosen in the pane when Ollama has several.
 
 ## Installing
 
-Every build on `main` makes installers: an `.msi` for Windows, and a `.deb` and an `.AppImage` for Linux. Each build is published on the [releases page](https://github.com/iairu/tables-cms/releases) as a pre-release named `build-<number>`, and a tag `v<version>` publishes a full release. The installer adds TABLES CMS to the Start menu with its icon and opens `.cms` project files in the editor.
+Every build on `main` makes installers: an `.msi` for Windows, a `.dmg` for macOS (one for Apple silicon, one for Intel), and a `.deb` and an `.AppImage` for Linux. Each build is published on the [releases page](https://github.com/iairu/tables-cms/releases) as a pre-release named `build-<number>`, and a tag `v<version>` publishes a full release. The installer adds TABLES CMS to the Start menu with its icon and opens `.cms` project files in the editor.
 
 To make an installer yourself, from the root of the repository:
 
