@@ -76,6 +76,9 @@ pub fn instructions() -> String {
      Write real, specific text for the site in the language its author writes in, never placeholder text. \
      Give every page an SEO title (about 60 characters) and description (50 to 160 characters) with update_page. \
      Images must be addresses of files that exist under files in read_site, or full https addresses the author gave; never invent a file. \
+     Section content goes inside `fields`, under the exact keys section_kinds lists; text is plain text in quotes, never an object. \
+     After add_section and update_section, look at the section in the answer: if it has a warning or empty fields, fill them before going on. \
+     Never say a page is filled unless the tool answers showed its text. \
      If a tool answers with an error, read it, correct the call and try again. \
      Never publish on your own: publish_site only asks the author. \
      When you are done, say in a few plain sentences what you changed. Do not show JSON to the author."
@@ -305,8 +308,12 @@ mod tests {
         let kinds: Vec<&str> = bread.sections.iter().map(|s| s.kind.as_str()).collect();
         assert_eq!(kinds, ["Cards", "RichText"]);
         assert_eq!(bread.sections[0].fields["heading"], "Loaves of the week");
-        // The starter content came with the section.
-        assert!(bread.sections[0].fields.len() > 1);
+        // Given content of its own, the section holds no sample text.
+        assert!(
+            !bread.sections[0].fields.contains_key("items") || bread.sections[0].fields.len() == 1
+        );
+        // Added bare, a section starts with its sample content.
+        assert!(!bread.sections[1].fields.is_empty());
         assert_eq!(project.blog_articles[0].status, "published");
         assert_eq!(project.page_groups[0].name, "Shop");
         // Each change is a step of undo.
@@ -374,6 +381,141 @@ mod tests {
         assert!(!shared.lock().can_undo());
         let told = messages.iter().filter(|m| m["role"] == "tool").count();
         assert_eq!(told, 5);
+    }
+
+    fn told(messages: &[Value], nth: usize) -> Value {
+        let results: Vec<&Value> = messages.iter().filter(|m| m["role"] == "tool").collect();
+        serde_json::from_str(results[nth]["content"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn section_content_lands_in_real_fields_or_the_model_is_told() {
+        let (_dir, shared) = site();
+        let (events, messages, _) = run(
+            &shared,
+            vec![json!([
+                // 0: other names for the fields, text wrapped in an object,
+                // paragraphs as a list: all of it is understood.
+                call(
+                    "add_section",
+                    json!({"page": "home", "kind": "Split", "fields": {
+                        "title": {"text": "Bread since 1921"},
+                        "body": ["Baked at four.", "Sold by nine."],
+                        "eyebrow": "Welcome",
+                        "imageSide": "Left",
+                    }})
+                ),
+                // 1: fields beside `fields` instead of in it.
+                call(
+                    "update_section",
+                    json!({"page": "home", "section": 1, "heading": "Bread since 1921!"})
+                ),
+                // 2: a field that does not exist is refused, with the real ones.
+                call(
+                    "update_section",
+                    json!({"page": "home", "section": 1, "fields": {"paragraphs": "x"}})
+                ),
+                // 3: a picture that was never uploaded is refused.
+                call(
+                    "update_section",
+                    json!({"page": "home", "section": 1, "fields": {"image": "/uploads/bakery.jpg"}})
+                ),
+                // 4: an object where text belongs is refused.
+                call(
+                    "update_section",
+                    json!({"page": "home", "section": 1, "fields": {"text": {"blocks": [1, 2]}}})
+                ),
+                // 5: a wrong choice is refused.
+                call(
+                    "update_section",
+                    json!({"page": "home", "section": 1, "fields": {"imageSide": "top"}})
+                ),
+                // 6: a section left without words is flagged.
+                call(
+                    "add_section",
+                    json!({"page": "home", "kind": "Split", "fields": {"eyebrow": "", "tone": "dark"}})
+                ),
+                // 7: list items by other names, and a bare text as an item.
+                call(
+                    "add_section",
+                    json!({"page": "home", "kind": "Cards", "fields": {
+                        "heading": "Loaves",
+                        "items": [{"name": "Rye", "description": "Dark and dense."}, "Sourdough"],
+                    }})
+                ),
+                // 8: sections cannot slip past the checks.
+                call(
+                    "apply_operation",
+                    json!({"operation": {"op": "updateSection", "page": "x", "section": "y", "fields": {"zzz": 1}}})
+                ),
+            ])],
+        );
+        let workspace = shared.lock();
+        let home = workspace
+            .project()
+            .pages
+            .iter()
+            .find(|page| page.slug == "home")
+            .unwrap();
+        let first = &home.sections[0].fields;
+        assert_eq!(first["heading"], "Bread since 1921!");
+        assert_eq!(first["text"], "<p>Baked at four.</p><p>Sold by nine.</p>");
+        assert_eq!(first["imageSide"], "left");
+        assert!(!first.contains_key("title") && !first.contains_key("image"));
+        let cards = &home.sections[2].fields;
+        let items = cards["cards"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["heading"], "Rye");
+        let words = cards["cards"].to_string();
+        assert!(
+            words.contains("Rye")
+                && words.contains("Dark and dense.")
+                && words.contains("Sourdough"),
+            "{words}"
+        );
+        drop(workspace);
+
+        // The model was shown the section after each change.
+        assert_eq!(
+            told(&messages, 0)["section"]["fields"]["heading"],
+            "Bread since 1921"
+        );
+        assert_eq!(
+            told(&messages, 1)["section"]["fields"]["heading"],
+            "Bread since 1921!"
+        );
+        let refused = told(&messages, 2)["error"].as_str().unwrap().to_string();
+        assert!(
+            refused.contains("no field \"paragraphs\"") && refused.contains("heading (text"),
+            "{refused}"
+        );
+        assert!(told(&messages, 3)["error"]
+            .as_str()
+            .unwrap()
+            .contains("No files are uploaded"));
+        assert!(told(&messages, 4)["error"]
+            .as_str()
+            .unwrap()
+            .contains("plain text"));
+        assert!(told(&messages, 5)["error"]
+            .as_str()
+            .unwrap()
+            .contains("right, left"));
+        assert!(told(&messages, 6)["warning"]
+            .as_str()
+            .unwrap()
+            .contains("shows no text"));
+        assert!(told(&messages, 8)["error"]
+            .as_str()
+            .unwrap()
+            .contains("update_section"));
+        // And so was the author.
+        assert!(events.iter().any(|event| matches!(event, Event::Did { line, .. } if line.ends_with("(it shows no text yet)"))), "{events:?}");
+        let failed = events
+            .iter()
+            .filter(|event| matches!(event, Event::Did { failed: true, .. }))
+            .count();
+        assert_eq!(failed, 5, "{events:?}");
     }
 
     #[test]
