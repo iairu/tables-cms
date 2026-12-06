@@ -298,7 +298,7 @@ pub fn show(ui: &mut Ui, chat: &mut Chat, context: &Context) -> ChatAsk {
     let chosen = chat.model(context.model);
     match (&chat.found, &chat.problem) {
         _ if chat.looking => {
-            hint(ui, "Looking for Ollama on this computer and in WSL…");
+            hint(ui, "Looking for Ollama on this computer and in WSL, and starting it if it is not running…");
         }
         (Some(found), None) => {
             ui.horizontal(|ui| {
@@ -496,7 +496,7 @@ pub fn show(ui: &mut Ui, chat: &mut Chat, context: &Context) -> ChatAsk {
     if let (Some(said), Some(shared), Some(found), Some(model)) =
         (send, context.shared, &chat.found, chosen)
     {
-        let model = Ollama::new(&found.base, &model);
+        let model = Ollama::found(found, &model);
         chat.send(ui.ctx(), shared.clone(), Box::new(model), said);
     }
     if chat.busy || chat.looking {
