@@ -5,7 +5,7 @@ members = ["crates/tables-core", "crates/tables-site", "crates/tables-server", "
 [workspace.package]
 version = "2.0.0-alpha.1"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/iairu/tables-cms"
 authors = ["TABLES Team"]
@@ -30,6 +30,8 @@ uuid = { version = "1", features = ["v4"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+dirs = "6"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

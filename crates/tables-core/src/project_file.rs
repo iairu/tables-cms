@@ -1,8 +1,12 @@
-//! Project files: one JSON file per website, ending in `.json.cms`.
+//! Project files: one `.tables` file per website.
 //!
-//! The file is an envelope (name, format version, times) around the project
-//! data. Files written by the earlier versions open as they are; see
-//! [`crate::legacy`].
+//! A `.tables` file is a package (see [`crate::package`]): a zip archive
+//! whose `project.json` is an envelope (name, format version, times) around
+//! the project data, next to the uploads and the history.
+//!
+//! The earlier versions wrote the envelope alone, as a `.json.cms` file with
+//! its uploads in a folder beside it. Such files still open and save as they
+//! are; see [`crate::legacy`] for the data inside them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,9 +17,23 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::legacy;
 use crate::model::{now_millis, Millis, Project};
+use crate::package;
 
 /// The extension of a project file.
-pub const PROJECT_EXTENSION: &str = ".json.cms";
+pub const PROJECT_EXTENSION: &str = ".tables";
+
+/// The extension of the project files of the earlier versions: the JSON
+/// alone, with the uploads in a folder beside it.
+pub const LEGACY_EXTENSION: &str = ".json.cms";
+
+/// Whether a file of this name is kept in the earlier, JSON-only form.
+pub fn is_legacy_name(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    name.ends_with(".json") || name.ends_with(".cms")
+}
 
 /// The format version this code writes.
 pub const FORMAT_VERSION: &str = "2.0.0";
@@ -58,14 +76,31 @@ impl ProjectFile {
         }
     }
 
-    /// Reads a project file. A bare project (the data without the envelope)
-    /// is accepted too, and named after the file.
+    /// Reads a project file, whether a package or the JSON alone. A bare
+    /// project (the data without the envelope) is accepted too, and named
+    /// after the file.
     pub fn load(path: &Path) -> Result<Self> {
+        if package::is_package(path) {
+            let bytes = package::read(path, package::PROJECT)?.ok_or_else(|| Error::Package {
+                path: path.to_path_buf(),
+                message: format!("there is no {} in it", package::PROJECT),
+            })?;
+            let text = String::from_utf8_lossy(&bytes);
+            return Self::parse(&text, &name_from_path(path)).map_err(|source| Error::Parse {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        Self::load_json(path, &name_from_path(path))
+    }
+
+    /// Reads the JSON of a project from a file of its own.
+    pub fn load_json(path: &Path, fallback_name: &str) -> Result<Self> {
         let text = fs::read_to_string(path).map_err(|source| Error::Read {
             path: path.to_path_buf(),
             source,
         })?;
-        Self::parse(&text, &name_from_path(path)).map_err(|source| Error::Parse {
+        Self::parse(&text, fallback_name).map_err(|source| Error::Parse {
             path: path.to_path_buf(),
             source,
         })
@@ -124,10 +159,22 @@ impl ProjectFile {
         Ok(text)
     }
 
-    /// Writes the file and stamps the update time. The text goes to a
-    /// temporary file beside the target first and is then renamed over it, so
-    /// a crash mid-write cannot leave half a project.
+    /// Writes the project and stamps the update time. A `.tables` file gets
+    /// its `project.json` replaced and keeps its other entries; a file named
+    /// in the earlier way is written as JSON alone. Either way the new file
+    /// is written beside the target and renamed over it, so a crash
+    /// mid-write cannot leave half a project.
     pub fn save(&mut self, path: &Path) -> Result<()> {
+        if is_legacy_name(path) {
+            return self.save_json(path);
+        }
+        self.updated_at = now_millis();
+        package::replace(path, package::PROJECT, self.to_json()?.into_bytes())
+    }
+
+    /// Writes the JSON of the project to a file of its own and stamps the
+    /// update time.
+    pub fn save_json(&mut self, path: &Path) -> Result<()> {
         self.updated_at = now_millis();
         let text = self.to_json()?;
         let write_error = |source| Error::Write {
@@ -148,7 +195,7 @@ impl ProjectFile {
     }
 }
 
-/// The project name a file name stands for: `my-site.json.cms` is `my-site`.
+/// The project name a file name stands for: `my-site.tables` is `my-site`.
 pub fn name_from_path(path: &Path) -> String {
     let file = path
         .file_name()
@@ -156,6 +203,7 @@ pub fn name_from_path(path: &Path) -> String {
         .unwrap_or("project");
     let name = file
         .strip_suffix(PROJECT_EXTENSION)
+        .or_else(|| file.strip_suffix(LEGACY_EXTENSION))
         .or_else(|| file.strip_suffix(".json"))
         .or_else(|| file.strip_suffix(".cms"))
         .unwrap_or(file);
@@ -174,14 +222,42 @@ mod tests {
     #[test]
     fn save_and_load_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("site.json.cms");
+        for name in ["site.tables", "site.json.cms"] {
+            let path = dir.path().join("nested").join(name);
+            let mut file = ProjectFile::new("site", Project::starter("Site"));
+            file.data.pages.push(Page::new("About", "about"));
+            file.save(&path).unwrap();
+
+            let loaded = ProjectFile::load(&path).unwrap();
+            assert_eq!(loaded, file);
+            assert_eq!(package::is_package(&path), name == "site.tables");
+            let temporary = dir.path().join("nested").join(format!("{name}.tmp"));
+            assert!(!temporary.exists());
+        }
+    }
+
+    #[test]
+    fn saving_a_package_keeps_its_uploads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.tables");
+        package::replace(&path, "uploads/logo.svg", b"<svg/>".to_vec()).unwrap();
         let mut file = ProjectFile::new("site", Project::starter("Site"));
+        file.save(&path).unwrap();
         file.data.pages.push(Page::new("About", "about"));
         file.save(&path).unwrap();
 
-        let loaded = ProjectFile::load(&path).unwrap();
-        assert_eq!(loaded, file);
-        assert!(!dir.path().join("nested").join("site.json.cms.tmp").exists());
+        assert_eq!(ProjectFile::load(&path).unwrap(), file);
+        let logo = package::read(&path, "uploads/logo.svg").unwrap();
+        assert_eq!(logo.unwrap(), b"<svg/>");
+    }
+
+    #[test]
+    fn a_zip_without_a_project_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.tables");
+        package::write(&path, Vec::new()).unwrap();
+        let error = ProjectFile::load(&path).unwrap_err().to_string();
+        assert!(error.contains("there is no project.json"), "{error}");
     }
 
     #[test]
@@ -232,6 +308,7 @@ mod tests {
 
     #[test]
     fn names_from_paths() {
+        assert_eq!(name_from_path(Path::new("/a/my-site.tables")), "my-site");
         assert_eq!(name_from_path(Path::new("/a/my-site.json.cms")), "my-site");
         assert_eq!(name_from_path(Path::new("x.json")), "x");
         assert_eq!(name_from_path(Path::new("plain")), "plain");

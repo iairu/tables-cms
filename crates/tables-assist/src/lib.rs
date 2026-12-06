@@ -211,7 +211,7 @@ mod tests {
 
     fn site() -> (tempfile::TempDir, Shared) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("demo.json.cms");
+        let path = dir.path().join("demo.tables");
         ProjectFile::new("demo", Project::starter("Demo"))
             .save(&path)
             .unwrap();

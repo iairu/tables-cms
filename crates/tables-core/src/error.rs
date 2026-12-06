@@ -20,6 +20,8 @@ pub enum Error {
         path: PathBuf,
         source: serde_json::Error,
     },
+    #[error("{path} is not a usable TABLES project: {message}")]
+    Package { path: PathBuf, message: String },
     #[error("cannot encode the project: {0}")]
     Encode(#[from] serde_json::Error),
     #[error("{0}")]

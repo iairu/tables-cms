@@ -19,7 +19,7 @@ struct Harness {
 
 fn harness() -> Harness {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("site.json.cms");
+    let path = dir.path().join("site.tables");
     let mut project = Project::starter("Site");
     project.settings.domain = "example.com".into();
     ProjectFile::new("site", project).save(&path).unwrap();
@@ -167,11 +167,11 @@ async fn uploads_are_served_and_nothing_else_from_disk() {
     assert_eq!(served.headers[header::CONTENT_TYPE], "image/svg+xml");
     assert_eq!(served.body, b"<svg/>");
     for path in [
-        "/uploads/../site.json.cms",
-        "/uploads/%2e%2e/site.json.cms",
-        "/uploads/..%2Fsite.json.cms",
-        "/uploads/..%5Csite.json.cms",
-        "/site.json.cms",
+        "/uploads/../site.tables",
+        "/uploads/%2e%2e/site.tables",
+        "/uploads/..%2Fsite.tables",
+        "/uploads/..%5Csite.tables",
+        "/site.tables",
         "/.tables/site/history.json",
     ] {
         let reply = get(&harness.router, path).await;
