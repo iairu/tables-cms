@@ -6,16 +6,16 @@ with SSG (Static Site Generator) deployment to Vercel.
 [![Security](https://img.shields.io/badge/security-verified-blue)](https://github.com/iairu/tables-cms-ssg/security/policy)
 [![License](https://img.shields.io/badge/license-GNUAGPLv3-blue)](https://github.com/iairu/tables-cms-ssg/blob/master/LICENSE)
 
-<img src="TABLES-OLD.app/Contents/Resources/static/assets/tables-feature-highlight-banner.png" alt="Tables CMS Feature Highlight and Logo" />
+<img src="docs/tables-banner.png" alt="Tables CMS Feature Highlight and Logo" />
 
-TABLES CMS is a fast offline-first, macOS-native Content Management System built on ~~Electron and Gatsby~~ Tauri and Svelte. It is designed to bridge the gap between desktop-based content editing and modern static site generation.
+TABLES CMS is a fast offline-first Content Management System written in Rust, with a native editor window. It is designed to bridge the gap between desktop-based content editing and modern static site generation.
 
-The application functions as a local environment for managing structured data, creating dynamic landing pages, and handling complex extensions (such as Rental management or Pedigree tracking), with seamless deployment capabilities to Vercel.
+The application is a local environment for building pages from sections, writing a blog and managing structured data, with publishing to Vercel.
 
-## Rust rewrite (in progress)
+## The workspace
 
-TABLES CMS is being rewritten in Rust as a visual editor for static sites. The
-Rust code is a Cargo workspace at the repository root:
+TABLES CMS is a visual editor for static sites. The code is a Cargo workspace
+at the repository root:
 
 | Crate | What it is |
 | --- | --- |
@@ -65,11 +65,4 @@ cargo test --workspace
 
 ## Earlier versions
 
-`TABLES-TAURI` (Tauri and Svelte) and `TABLES-OLD.app` (Electron and Gatsby)
-stay in the repository until the Rust version covers their features.
-
-```
-cd tables-cms/TABLES-TAURI
-npm install
-npm run tauri:dev
-```
+TABLES CMS was first built on Electron and Gatsby, then on Tauri and Svelte. Both were removed from the repository once the Rust version took over; they remain in the git history (the last commit that holds them is the parent of the one that removed `TABLES-TAURI` and `TABLES-OLD.app`). Their project files still open: `tables migrate old-project.json.cms` converts one. The rental and pedigree extensions of those versions are not part of the Rust version yet. Notes from that time are in `OLD-NOTES`.
