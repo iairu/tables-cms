@@ -429,7 +429,15 @@ pub fn show(ui: &mut Ui, chat: &mut Chat, context: &Context) -> ChatAsk {
                     Line::You(words) => bubble(ui, "You", words, PAL.raised),
                     Line::Assistant(words) => bubble(ui, "Assistant", words, PAL.bg),
                     Line::Did { line, failed } => {
-                        let colour = if *failed { PAL.danger } else { PAL.ok };
+                        // Red for a refused step, amber for one that left
+                        // the section without words, green for done.
+                        let colour = if *failed {
+                            PAL.danger
+                        } else if line.ends_with("(it shows no text yet)") {
+                            PAL.warn
+                        } else {
+                            PAL.ok
+                        };
                         ui.horizontal_top(|ui| {
                             // A small square: green for done, red for refused.
                             let (rect, _) = ui.allocate_exact_size(

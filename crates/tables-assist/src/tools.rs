@@ -7,6 +7,7 @@
 use serde_json::{json, Map, Value};
 use tables_core::{Op, Page, Project};
 use tables_server::{Shared, Workspace};
+use tables_site::schema::{Field, FieldType, KindSchema};
 use tables_site::{routes, schema, seo};
 
 /// Something the assistant asks of the window rather than of the project.
@@ -129,11 +130,11 @@ pub fn definitions() -> Vec<Value> {
         tool("delete_page", "Deletes a page.", json!({"page": page}), &["page"]),
         tool(
             "add_section",
-            "Adds a section of a kind to a page, at the end or at `position`. It starts with the kind's sample content; `fields` replaces the fields given. Call section_kinds with the kind first to learn its fields. Returns the id of the section.",
+            "Adds a section of a kind to a page, at the end or at `position`. Give its content in `fields`, by the keys that section_kinds lists for the kind; call section_kinds with the kind first. Text fields take plain text in quotes. The answer shows the section as it is now.",
             json!({
                 "page": page,
                 "kind": {"type": "string"},
-                "fields": {"type": "object", "description": "Field values by key."},
+                "fields": {"type": "object", "description": "Field values by key, such as {\"heading\": \"Our bread\", \"text\": \"Baked every morning.\"}."},
                 "position": {"type": "integer", "description": "Where on the page, counted from 1."},
                 "lang": lang,
             }),
@@ -141,8 +142,8 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "update_section",
-            "Sets fields of a section. Only the fields given change; a field set to null is removed. A list field is replaced as a whole.",
-            json!({"page": page, "section": section, "fields": {"type": "object"}, "lang": lang}),
+            "Sets fields of a section, in `fields`, by the keys of its kind (see section_kinds or read_page). Only the fields given change; a field set to null is removed; a list field is replaced as a whole. Text fields take plain text in quotes. The answer shows the section as it is now.",
+            json!({"page": page, "section": section, "fields": {"type": "object", "description": "Field values by key, such as {\"heading\": \"Our bread\", \"text\": \"Baked every morning.\"}."}, "lang": lang}),
             &["page", "section", "fields"],
         ),
         tool(
@@ -297,6 +298,293 @@ fn section_arg(project: &Project, page: &Page, args: &Value) -> Result<String, S
     ))
 }
 
+/// The schema of a kind, by its name or its label.
+fn kind_named(name: &str) -> Option<KindSchema> {
+    schema::schemas()
+        .into_iter()
+        .find(|kind| same(kind.kind, name) || same(kind.label, name))
+}
+
+fn type_name(field: &Field) -> &'static str {
+    match field.field_type {
+        FieldType::Text | FieldType::Url | FieldType::Color => "text",
+        FieldType::RichText => "text, may hold <p>, <strong>, <em>, <a>",
+        FieldType::Code => "HTML",
+        FieldType::Media => "address of an uploaded file, or an https address",
+        FieldType::Number => "number",
+        FieldType::Bool => "true or false",
+        FieldType::Select => "one of its choices",
+        FieldType::List => "list of items",
+    }
+}
+
+fn field_list(fields: &[Field]) -> String {
+    fields
+        .iter()
+        .map(|field| format!("{} ({})", field.key, type_name(field)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Names models reach for that mean one of the real fields.
+fn alias<'a>(fields: &'a [Field], key: &str) -> Option<&'a Field> {
+    // "items" and the like mean the list of the section, whatever its key.
+    if matches!(
+        key.to_lowercase().as_str(),
+        "items" | "list" | "entries" | "elements" | "rows" | "children"
+    ) {
+        return fields
+            .iter()
+            .find(|field| field.field_type == FieldType::List && field.key != "buttons");
+    }
+    let wanted: &[&str] = match key.to_lowercase().as_str() {
+        "title" | "headline" | "header" | "name" => &["heading", "title", "name"],
+        "body" | "content" | "description" | "paragraph" | "copy" | "html" | "subheading" => {
+            &["text", "content", "description"]
+        }
+        "subtitle" | "kicker" | "tagline" | "label" => &["eyebrow", "subtitle", "text"],
+        "picture" | "photo" | "img" | "src" | "imageurl" | "image_url" => &["image", "src"],
+        "alttext" | "alt_text" | "imagealt" => &["alt"],
+        "link" | "href" | "url" => &["link", "url", "href"],
+        "cta" | "actions" | "links" => &["buttons", "links"],
+        _ => &[],
+    };
+    wanted
+        .iter()
+        .find_map(|name| fields.iter().find(|field| field.key == *name))
+}
+
+/// A value as text, for a field that holds text: models also send numbers,
+/// lists of paragraphs, and objects wrapped around the text.
+fn as_text(field: &Field, value: Value) -> Result<String, String> {
+    match value {
+        Value::String(text) => Ok(text),
+        Value::Number(number) => Ok(number.to_string()),
+        Value::Bool(flag) => Ok(flag.to_string()),
+        Value::Array(parts) => {
+            let parts: Vec<String> = parts
+                .into_iter()
+                .map(|part| as_text(field, part))
+                .collect::<Result<_, _>>()?;
+            Ok(if field.field_type == FieldType::RichText {
+                parts.iter().map(|part| format!("<p>{part}</p>")).collect()
+            } else {
+                parts.join(" ")
+            })
+        }
+        Value::Object(map) => ["text", "value", "content", "html", "url", "src"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(Value::as_str))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                format!(
+                    "The field {} takes plain text in quotes, not an object.",
+                    field.key
+                )
+            }),
+        Value::Null => Ok(String::new()),
+    }
+}
+
+/// Makes a value fit its field, or says why it cannot.
+fn fit(field: &Field, value: Value, files: &[String]) -> Result<Value, String> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(match field.field_type {
+        FieldType::Text
+        | FieldType::RichText
+        | FieldType::Code
+        | FieldType::Url
+        | FieldType::Color => json!(as_text(field, value)?),
+        FieldType::Media => {
+            let address = as_text(field, value)?.trim().to_string();
+            let known = address.is_empty()
+                || address.starts_with("https://")
+                || address.starts_with("http://")
+                || files.contains(&address);
+            if !known {
+                let have = if files.is_empty() {
+                    "No files are uploaded".to_string()
+                } else {
+                    format!("The uploaded files are: {}", files.join(", "))
+                };
+                return Err(format!(
+                    "There is no file \"{address}\" for the field {}. {have}. Leave the field out; the author adds pictures.",
+                    field.key
+                ));
+            }
+            json!(address)
+        }
+        FieldType::Number => match &value {
+            Value::Number(_) => value,
+            Value::String(text) => text
+                .trim()
+                .parse::<f64>()
+                .map(|number| json!(number))
+                .map_err(|_| format!("The field {} takes a number.", field.key))?,
+            _ => return Err(format!("The field {} takes a number.", field.key)),
+        },
+        FieldType::Bool => match &value {
+            Value::Bool(_) => value,
+            Value::String(text) if same(text, "true") || same(text, "yes") => json!(true),
+            Value::String(text) if same(text, "false") || same(text, "no") => json!(false),
+            _ => return Err(format!("The field {} takes true or false.", field.key)),
+        },
+        FieldType::Select => {
+            let chosen = as_text(field, value)?;
+            let found = field
+                .options
+                .iter()
+                .find(|(option, label)| same(option, &chosen) || same(label, &chosen));
+            match found {
+                Some((option, _)) => json!(option),
+                None => {
+                    let choices: Vec<&str> =
+                        field.options.iter().map(|(option, _)| *option).collect();
+                    return Err(format!(
+                        "The field {} takes one of: {}.",
+                        field.key,
+                        choices.join(", ")
+                    ));
+                }
+            }
+        }
+        FieldType::List => {
+            let items = match value {
+                Value::Array(items) => items,
+                // A list written as JSON in a string.
+                Value::String(text) => serde_json::from_str::<Vec<Value>>(&text).map_err(|_| {
+                    format!(
+                        "The field {} takes a list of items, each an object.",
+                        field.key
+                    )
+                })?,
+                Value::Object(map) => vec![Value::Object(map)],
+                _ => {
+                    return Err(format!(
+                        "The field {} takes a list of items, each an object.",
+                        field.key
+                    ))
+                }
+            };
+            let mut list = Vec::new();
+            for item in items {
+                let map = match item {
+                    Value::Object(map) => map,
+                    // A bare text stands for the item's first field.
+                    Value::String(text) => match field.item.iter().find(|inner| {
+                        matches!(inner.field_type, FieldType::Text | FieldType::RichText)
+                    }) {
+                        Some(first) => Map::from_iter([(first.key.to_string(), json!(text))]),
+                        None => continue,
+                    },
+                    _ => {
+                        return Err(format!(
+                            "Each item of {} is an object with: {}.",
+                            field.key,
+                            field_list(&field.item)
+                        ))
+                    }
+                };
+                let what = format!("An item of {}", field.key);
+                list.push(Value::Object(fit_all(&field.item, &what, map, files)?));
+            }
+            json!(list)
+        }
+    })
+}
+
+/// Checks a set of fields against a schema: every key must be a field (or
+/// a common other name for one), and every value must fit.
+fn fit_all(
+    fields: &[Field],
+    what: &str,
+    given: Map<String, Value>,
+    files: &[String],
+) -> Result<Map<String, Value>, String> {
+    let mut fitted = Map::new();
+    for (key, value) in given {
+        let field = fields
+            .iter()
+            .find(|field| field.key == key)
+            .or_else(|| fields.iter().find(|field| same(field.key, &key)))
+            .or_else(|| alias(fields, &key).filter(|field| !fitted.contains_key(field.key)));
+        let Some(field) = field else {
+            // Ids and the like that items carry are kept as they are.
+            if key == "id" {
+                fitted.insert(key, value);
+                continue;
+            }
+            return Err(format!(
+                "{what} has no field \"{key}\". Its fields are: {}.",
+                field_list(fields)
+            ));
+        };
+        fitted.insert(field.key.to_string(), fit(field, value, files)?);
+    }
+    Ok(fitted)
+}
+
+/// The fields a tool call gives for a section: those under `fields`, and
+/// those a model put beside it by mistake.
+fn given_fields(kind: Option<&KindSchema>, args: &Value) -> Map<String, Value> {
+    let mut fields = object(args, "fields");
+    const OWN: &[&str] = &["page", "section", "kind", "fields", "position", "lang"];
+    if let (Some(kind), Some(args)) = (kind, args.as_object()) {
+        for (key, value) in args {
+            let is_field = kind.fields.iter().any(|field| same(field.key, key))
+                || alias(&kind.fields, key).is_some();
+            if !OWN.contains(&key.as_str()) && is_field && !fields.contains_key(key) {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    fields
+}
+
+/// Text without its tags, to see whether anything is shown.
+fn bare(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in text.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            c if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Whether a value shows any words.
+fn shows_text(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !bare(text).is_empty(),
+        Value::Array(items) => items.iter().any(shows_text),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key != "id" && shows_text(value)),
+        _ => false,
+    }
+}
+
+/// The text fields of a section that are still empty.
+fn empty_fields(kind: &KindSchema, fields: &Map<String, Value>) -> Vec<&'static str> {
+    kind.fields
+        .iter()
+        .filter(|field| {
+            matches!(
+                field.field_type,
+                FieldType::Text | FieldType::RichText | FieldType::List
+            ) && !matches!(field.key, "eyebrow" | "note" | "alt" | "tone")
+                && !fields.get(field.key).is_some_and(shows_text)
+        })
+        .map(|field| field.key)
+        .collect()
+}
+
 /// The first words of a section, to tell it from the others.
 fn gist(fields: &Map<String, Value>) -> String {
     for key in ["heading", "title", "text", "quote", "content"] {
@@ -433,8 +721,59 @@ fn apply(shared: &Shared, op: Op) -> Outcome {
     }
 }
 
+/// Adds to the answer what the section holds now, so the model sees the
+/// result instead of assuming it, and says so when the section shows no
+/// words: a section "filled" with nothing is the mistake to catch.
+fn report_section(
+    shared: &Shared,
+    outcome: &mut Outcome,
+    page: &str,
+    lang: Option<&str>,
+    section: Option<&str>,
+) {
+    let workspace = shared.lock();
+    let project = workspace.project();
+    let Some(page) = project.page(page) else {
+        return;
+    };
+    let language = lang.unwrap_or(project.settings.default_language());
+    let Some(section) = page
+        .sections_in(language)
+        .iter()
+        .find(|candidate| Some(candidate.id.as_str()) == section)
+    else {
+        return;
+    };
+    outcome.answer["section"] =
+        json!({"id": section.id, "kind": section.kind, "fields": section.fields});
+    if let Some(kind) = kind_named(&section.kind) {
+        let empty = empty_fields(&kind, &section.fields);
+        // Words, not settings: a tone or a side shows nothing by itself.
+        let shows = kind.fields.iter().any(|field| {
+            matches!(
+                field.field_type,
+                FieldType::Text | FieldType::RichText | FieldType::List
+            ) && section.fields.get(field.key).is_some_and(shows_text)
+        });
+        if !shows {
+            outcome.answer["warning"] = json!(format!(
+                "This section shows no text at all. Fill it with update_section; its text fields are: {}.",
+                empty.join(", ")
+            ));
+            outcome.line = format!("{} (it shows no text yet)", outcome.line);
+        } else if !empty.is_empty() {
+            outcome.answer["stillEmpty"] = json!(empty);
+        }
+    }
+}
+
 /// Works out the operation a tool call stands for.
-fn operation(project: &Project, name: &str, args: &Value) -> Result<Vec<Op>, String> {
+fn operation(
+    project: &Project,
+    files: &[String],
+    name: &str,
+    args: &Value,
+) -> Result<Vec<Op>, String> {
     let lang = language(project, args);
     Ok(match name {
         "update_page" => {
@@ -495,16 +834,19 @@ fn operation(project: &Project, name: &str, args: &Value) -> Result<Vec<Op>, Str
         "add_section" => {
             let page = page_arg(project, args)?;
             let wanted = text(args, "kind").ok_or("Say the kind of section.")?;
-            let kind = schema::schemas()
-                .into_iter()
-                .find(|kind| same(kind.kind, wanted) || same(kind.label, wanted))
-                .ok_or_else(|| {
-                    format!("There is no kind \"{wanted}\". Call section_kinds to see them all.")
-                })?;
-            let mut fields = kind.starter.clone();
-            for (key, value) in object(args, "fields") {
-                fields.insert(key, value);
-            }
+            let kind = kind_named(wanted).ok_or_else(|| {
+                format!("There is no kind \"{wanted}\". Call section_kinds to see them all.")
+            })?;
+            // The sample content is for a section added bare. Given fields
+            // of its own, the section holds those and nothing made up.
+            let given = given_fields(Some(&kind), args);
+            let fields = if given.is_empty() {
+                kind.starter.clone()
+            } else {
+                let mut fields = fit_all(&kind.fields, kind.kind, given, files)?;
+                fields.retain(|_, value| !value.is_null());
+                fields
+            };
             vec![Op::AddSection {
                 page: page.id.clone(),
                 lang,
@@ -515,13 +857,25 @@ fn operation(project: &Project, name: &str, args: &Value) -> Result<Vec<Op>, Str
         }
         "update_section" => {
             let page = page_arg(project, args)?;
-            let fields = object(args, "fields");
+            let id = section_arg(project, page, args)?;
+            let language = lang
+                .as_deref()
+                .unwrap_or(project.settings.default_language());
+            let kind = page
+                .sections_in(language)
+                .iter()
+                .find(|section| section.id == id)
+                .and_then(|section| kind_named(&section.kind));
+            let mut fields = given_fields(kind.as_ref(), args);
             if fields.is_empty() {
-                return Err("Give the fields to change, as an object.".into());
+                return Err("Give the fields to change inside `fields`, as an object such as {\"heading\": \"Our bread\"}.".into());
+            }
+            if let Some(kind) = &kind {
+                fields = fit_all(&kind.fields, kind.kind, fields, files)?;
             }
             vec![Op::UpdateSection {
                 page: page.id.clone(),
-                section: section_arg(project, page, args)?,
+                section: id,
                 lang,
                 fields,
             }]
@@ -571,6 +925,9 @@ fn operation(project: &Project, name: &str, args: &Value) -> Result<Vec<Op>, Str
         "apply_operation" => {
             let op: Op = serde_json::from_value(Value::Object(object(args, "operation")))
                 .map_err(|error| format!("That is not an operation the editor knows: {error}"))?;
+            if matches!(op, Op::AddSection { .. } | Op::UpdateSection { .. }) {
+                return Err("Use add_section and update_section for sections.".into());
+            }
             vec![op]
         }
         other => return Err(format!("There is no tool \"{other}\".")),
@@ -718,15 +1075,48 @@ pub fn run(shared: &Shared, name: &str, args: &Value) -> Outcome {
         _ => {
             let ops = {
                 let workspace = shared.lock();
-                operation(workspace.project(), name, args)
+                let files: Vec<String> = workspace
+                    .uploads()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|upload| upload.url)
+                    .collect();
+                operation(workspace.project(), &files, name, args)
             };
             match ops {
                 Ok(ops) => {
                     let mut last = Outcome::fail("Nothing was done.");
                     for op in ops {
+                        let about = match &op {
+                            Op::AddSection { page, lang, .. } => {
+                                Some((page.clone(), lang.clone(), None))
+                            }
+                            Op::UpdateSection {
+                                page,
+                                lang,
+                                section,
+                                ..
+                            } => Some((page.clone(), lang.clone(), Some(section.clone()))),
+                            _ => None,
+                        };
                         last = apply(shared, op);
                         if last.failed {
                             break;
+                        }
+                        if let Some((page, lang, section)) = about {
+                            let section = section.or_else(|| {
+                                last.answer
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            });
+                            report_section(
+                                shared,
+                                &mut last,
+                                &page,
+                                lang.as_deref(),
+                                section.as_deref(),
+                            );
                         }
                     }
                     last
