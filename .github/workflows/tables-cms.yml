@@ -3,9 +3,10 @@ name: TABLES CMS
 # Formatting, lint, tests, release builds and installers (msi for Windows,
 # deb and AppImage for Linux) of the Rust workspace.
 #
-# A tag "v<version>" also publishes the installers and the built binaries as
-# a GitHub release.
-# Nothing is published on an ordinary push.
+# Every build of "main" publishes the installers and the built binaries as a
+# GitHub pre-release named after the build ("build-<number>"). A tag
+# "v<version>" publishes them as a full release. Pull requests publish
+# nothing.
 
 on:
   push:
@@ -234,7 +235,7 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
     needs: [test, build, package]
     runs-on: ubuntu-latest
     permissions:
@@ -253,8 +254,19 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" release/*
-          --repo "$GITHUB_REPOSITORY"
-          --title "TABLES CMS ${GITHUB_REF_NAME#v}"
-          --notes "Installers for Windows (msi) and Linux (deb, AppImage), and the plain binaries of both."
+        run: |
+          notes="Installers for Windows (msi) and Linux (deb, AppImage), and the plain binaries of both."
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$GITHUB_REF_NAME" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "TABLES CMS ${GITHUB_REF_NAME#v}" \
+              --notes "$notes"
+          else
+            # A build of main: a pre-release at this commit.
+            gh release create "build-$GITHUB_RUN_NUMBER" release/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "TABLES CMS build $GITHUB_RUN_NUMBER" \
+              --notes "$notes Built from main at ${GITHUB_SHA::7}."
+          fi

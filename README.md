@@ -58,7 +58,7 @@ Publish builds the site and sends it to Vercel as a production deployment. While
 
 ## Installing
 
-Every build on `main` makes installers: an `.msi` for Windows, and a `.deb` and an `.AppImage` for Linux. They are artifacts of the [TABLES CMS workflow](https://github.com/iairu/tables-cms/actions/workflows/tables-cms.yml) run, and a tag `v<version>` publishes them as a GitHub release. The installer adds TABLES CMS to the Start menu with its icon and opens `.cms` project files in the editor.
+Every build on `main` makes installers: an `.msi` for Windows, and a `.deb` and an `.AppImage` for Linux. Each build is published on the [releases page](https://github.com/iairu/tables-cms/releases) as a pre-release named `build-<number>`, and a tag `v<version>` publishes a full release. The installer adds TABLES CMS to the Start menu with its icon and opens `.cms` project files in the editor.
 
 To make an installer yourself, from the root of the repository:
 
