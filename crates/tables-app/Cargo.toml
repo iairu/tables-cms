@@ -17,6 +17,7 @@ tables-core.workspace = true
 tables-site.workspace = true
 tables-server.workspace = true
 tables-deploy.workspace = true
+tables-assist.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow", "accesskit", "wayland", "x11", "default_fonts"] }
 egui_extras = { version = "0.38", default-features = false, features = ["image", "svg", "file"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

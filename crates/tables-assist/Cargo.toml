@@ -1,0 +1,23 @@
+[package]
+name = "tables-assist"
+description = "TABLES CMS: an assistant that builds a site through a local Ollama model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+tables-core.workspace = true
+tables-site.workspace = true
+tables-server.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq = { version = "2", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

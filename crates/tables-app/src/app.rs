@@ -12,6 +12,7 @@ use eframe::egui::{
 use tables_core::{Op, Project, ProjectFile, PROJECT_EXTENSION};
 use tables_site::schema;
 
+use crate::assist::{self, Chat};
 use crate::canvas::{self, Canvas};
 use crate::editor::{Action, Device, Editor, View};
 use crate::inspector::{self, caption, small_button};
@@ -88,6 +89,9 @@ pub struct Options {
     /// Open the software settings (`software`), the project settings
     /// (`project`) or the about box (`about`) for a picture of the window.
     pub dialog: Option<String>,
+    /// `sample` fills the assistant pane with a sample conversation;
+    /// `hidden` puts the pane away.
+    pub assistant: Option<String>,
 }
 
 /// A box over the window.
@@ -112,6 +116,8 @@ pub struct App {
     show_tokens: bool,
     /// The deployment that is running, or the last one until dismissed.
     job: Option<Job>,
+    /// The conversation with the assistant about the open site.
+    chat: Chat,
 }
 
 impl App {
@@ -146,6 +152,11 @@ impl App {
             },
             show_tokens: false,
             job: None,
+            chat: if options.assistant.as_deref() == Some("sample") {
+                Chat::sample()
+            } else {
+                Chat::new(options.no_recent)
+            },
             shot: options.screenshot.map(|path| Shot {
                 path,
                 frames: 0,
@@ -154,6 +165,9 @@ impl App {
                 done: Arc::new(AtomicBool::new(false)),
             }),
         };
+        if options.assistant.as_deref() == Some("hidden") {
+            app.prefs.assistant_hidden = true;
+        }
         if let Some(path) = &options.project {
             app.open(path);
         }
@@ -213,6 +227,9 @@ impl App {
                 }
                 self.editor = Some(editor);
                 self.problem = None;
+                if self.chat.lines.is_empty() || !self.chat.offline {
+                    self.chat.reset();
+                }
             }
             Err(error) => self.problem = Some(format!("{}: {error}", path.display())),
         }
@@ -276,6 +293,7 @@ impl App {
                 self.job = None;
             }
             self.dialogs(ui, &mut none, &mut chrome);
+            self.assistant(ui, &mut none, &mut chrome);
             self.chrome(ui, chrome);
             self.welcome(ui);
             return;
@@ -298,6 +316,7 @@ impl App {
         }
         status_bar(ui, editor);
         self.dialogs(ui, &mut actions, &mut chrome);
+        self.assistant(ui, &mut actions, &mut chrome);
         self.left_panel(ui, &mut actions);
         let Some(editor) = &self.editor else { return };
         if editor.view != View::Page {
@@ -341,6 +360,9 @@ impl App {
             });
 
         if let Some(editor) = &mut self.editor {
+            if chrome.refresh {
+                editor.refresh();
+            }
             editor.focus_editing = false;
             editor.reveal = false;
             for action in actions {
@@ -367,6 +389,7 @@ impl App {
         if close || chrome.close_site {
             self.editor = None;
             self.new_page = None;
+            self.chat.reset();
         }
         self.chrome(ui, chrome);
     }
@@ -411,6 +434,57 @@ impl App {
         ));
     }
 
+    /// The assistant pane, on the right edge of the window.
+    fn assistant(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, chrome: &mut Chrome) {
+        if self.prefs.assistant_hidden {
+            // The conversation goes on while the pane is away.
+            let ask = self.chat.poll();
+            self.assistant_asks(ask, actions, chrome);
+            return;
+        }
+        let context = assist::Context {
+            shared: self.editor.as_ref().map(|editor| &editor.shared),
+            address: &self.prefs.ollama_address,
+            model: &self.prefs.ollama_model,
+            can_publish: self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.can_deploy && !editor.deploying),
+        };
+        let chat = &mut self.chat;
+        let ask = egui::Panel::right("assistant")
+            .default_size(320.0)
+            .size_range(260.0..=520.0)
+            .frame(panel_frame())
+            .show(ui, |ui| assist::show(ui, chat, &context))
+            .inner;
+        self.assistant_asks(ask, actions, chrome);
+    }
+
+    fn assistant_asks(
+        &mut self,
+        ask: assist::ChatAsk,
+        actions: &mut Vec<Action>,
+        chrome: &mut Chrome,
+    ) {
+        if ask.changed {
+            chrome.refresh = true;
+        }
+        if ask.preview {
+            actions.push(Action::OpenPreview);
+        }
+        if ask.publish {
+            actions.push(Action::Deploy);
+        }
+        if ask.hide {
+            chrome.toggle_assistant = true;
+        }
+        if let Some(model) = ask.model {
+            self.prefs.ollama_model = model;
+            self.prefs.save();
+        }
+    }
+
     /// The box that is open, if any.
     fn dialogs(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, chrome: &mut Chrome) {
         let Some(dialog) = self.dialog else { return };
@@ -440,6 +514,9 @@ impl App {
                 });
             });
         if close || modal.should_close() || chrome.dialog_close {
+            if self.dialog == Some(Dialog::Software) {
+                self.chat.look_again();
+            }
             self.dialog = None;
             self.show_tokens = false;
             self.prefs.save();
@@ -458,6 +535,10 @@ impl App {
         }
         if let Some(dialog) = chrome.dialog {
             self.dialog = Some(dialog);
+        }
+        if chrome.toggle_assistant {
+            self.prefs.assistant_hidden = !self.prefs.assistant_hidden;
+            self.prefs.save();
         }
         if chrome.open_file {
             let picked = rfd::FileDialog::new()
@@ -679,6 +760,9 @@ struct Chrome {
     quit: bool,
     deploy: bool,
     dialog_close: bool,
+    /// The assistant changed the project: read it again.
+    refresh: bool,
+    toggle_assistant: bool,
 }
 
 /// How close to the edge of the window the pointer resizes it.
@@ -809,8 +893,23 @@ fn window_controls(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.x = 8.0;
 }
 
-/// The switch between the dark and the light chrome.
+/// The switch between the dark and the light chrome, and the button that
+/// shows or hides the assistant.
 fn theme_switch(ui: &mut Ui, chrome: &mut Chrome) {
+    if ui
+        .add(
+            egui::Button::new(
+                RichText::new("Assistant")
+                    .font(body(12.0))
+                    .color(PAL.text_soft),
+            )
+            .frame(false),
+        )
+        .on_hover_text("Show or hide the assistant")
+        .clicked()
+    {
+        chrome.toggle_assistant = true;
+    }
     let (name, hint) = match theme::mode() {
         Mode::Dark => ("Light", "Switch to the light look"),
         Mode::Light => ("Dark", "Switch to the dark look"),
@@ -969,6 +1068,9 @@ fn menu_bar(ui: &mut Ui, editor: Option<&Editor>, actions: &mut Vec<Action>, chr
                     if item(ui, true, look, "") {
                         chrome.toggle_theme = true;
                     }
+                    if item(ui, true, "Show or hide the assistant", "") {
+                        chrome.toggle_assistant = true;
+                    }
                 });
                 ui.menu_button(title("Site"), |ui| {
                     if item(ui, editor.is_some(), "Pages", "") {
@@ -1063,6 +1165,24 @@ fn software_settings(ui: &mut Ui, prefs: &mut Prefs, show: &mut bool, chrome: &m
     );
     ui.add_space(4.0);
     ui.checkbox(show, "Show the token");
+    ui.add_space(10.0);
+    caption(ui, "Assistant: Ollama address (optional)");
+    line_field(
+        ui,
+        &mut prefs.ollama_address,
+        "Empty: looked for on this computer and in WSL",
+    );
+    inspector::hint(
+        ui,
+        "The assistant runs on a model from Ollama, installed for Windows or inside WSL. Write an address only if it is not found, such as 172.20.0.5:11434.",
+    );
+    ui.add_space(6.0);
+    caption(ui, "Assistant: model (optional)");
+    line_field(
+        ui,
+        &mut prefs.ollama_model,
+        "Empty: picked from the models Ollama has",
+    );
 }
 
 fn project_settings(
@@ -1849,6 +1969,101 @@ mod tests {
         ));
         draw(&ctx, &mut app, 1440.0);
         assert!(app.editor().unwrap().deploying);
+    }
+
+    /// A model that adds a page, then says so.
+    struct AddsAPage(std::sync::atomic::AtomicUsize);
+
+    impl tables_assist::Model for AddsAPage {
+        fn chat(
+            &self,
+            _messages: &[serde_json::Value],
+            _tools: &[serde_json::Value],
+        ) -> tables_assist::Result<serde_json::Value> {
+            let step = self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(match step {
+                0 => serde_json::json!({"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "add_page", "arguments": {"title": "Prices"}}},
+                    {"function": {"name": "add_section", "arguments": {"page": "prices", "kind": "Cards"}}},
+                    {"function": {"name": "delete_page", "arguments": {"page": "nowhere"}}},
+                    {"function": {"name": "open_preview", "arguments": {}}},
+                    {"function": {"name": "publish_site", "arguments": {}}},
+                ]}),
+                1 => {
+                    serde_json::json!({"role": "assistant", "content": "There is a Prices page now."})
+                }
+                _ => return Err(tables_assist::AssistError::Model("out of memory".into())),
+            })
+        }
+    }
+
+    #[test]
+    fn the_assistant_changes_the_site_and_the_editor_follows() {
+        use crate::assist::Line;
+        let ctx = context();
+        let (_dir, editor) = demo();
+        let shared = editor.shared.clone();
+        let pages = editor.snap.project.pages.len();
+        let mut app = app_with(editor);
+        // The pane shows by default, with nothing said yet.
+        draw(&ctx, &mut app, 1440.0);
+        assert!(!app.prefs.assistant_hidden && app.chat.lines.is_empty());
+
+        let model = Box::new(AddsAPage(Default::default()));
+        app.chat
+            .send(&ctx, shared.clone(), model, "Add a prices page".into())
+            .join()
+            .unwrap();
+        draw(&ctx, &mut app, 1440.0);
+        let editor = app.editor().unwrap();
+        assert_eq!(
+            editor.snap.project.pages.len(),
+            pages + 1,
+            "the editor read the project again"
+        );
+        assert!(editor.snap.can_undo);
+        assert!(!app.chat.busy);
+        let lines = &app.chat.lines;
+        assert_eq!(lines[0], Line::You("Add a prices page".into()));
+        assert!(lines.contains(&Line::Did {
+            line: "Added page Prices".into(),
+            failed: false
+        }));
+        assert!(lines
+            .iter()
+            .any(|line| matches!(line, Line::Did { failed: true, .. })));
+        assert!(lines.contains(&Line::Publish { answered: false }));
+        assert_eq!(
+            lines.last().unwrap(),
+            &Line::Assistant("There is a Prices page now.".into())
+        );
+
+        // A model that fails says so in the pane.
+        let model = Box::new(AddsAPage(std::sync::atomic::AtomicUsize::new(5)));
+        app.chat
+            .send(&ctx, shared, model, "More".into())
+            .join()
+            .unwrap();
+        draw(&ctx, &mut app, 1440.0);
+        assert!(
+            matches!(app.chat.lines.last(), Some(Line::Problem(problem)) if problem.contains("out of memory"))
+        );
+
+        // Hidden, the pane is gone and comes back; narrow windows draw too.
+        app.prefs.assistant_hidden = true;
+        draw(&ctx, &mut app, 1440.0);
+        app.prefs.assistant_hidden = false;
+        draw(&ctx, &mut app, 960.0);
+
+        // The sample conversation, for pictures, and the pane with no site.
+        app.chat = Chat::sample();
+        draw(&ctx, &mut app, 1440.0);
+        let mut bare = App::new(Options {
+            no_recent: true,
+            ..Options::default()
+        });
+        draw(&ctx, &mut bare, 1280.0);
+        assert!(bare.chat.found.is_none());
     }
 
     #[test]
