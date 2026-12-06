@@ -13,6 +13,7 @@ tables-core.workspace = true
 tables-site.workspace = true
 tables-server.workspace = true
 serde_json.workspace = true
+roxmltree = "0.21"
 thiserror.workspace = true
 ureq = { version = "2", default-features = false, features = ["json"] }
 
