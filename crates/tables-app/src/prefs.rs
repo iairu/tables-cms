@@ -52,7 +52,7 @@ pub struct SitePrefs {
 }
 
 impl SitePrefs {
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.vercel_token.trim().is_empty() && self.vercel_team.trim().is_empty()
     }
 }

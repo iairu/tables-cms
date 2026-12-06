@@ -21,7 +21,7 @@ struct Cli {
 enum Command {
     /// Create a new project file with an empty home page.
     New {
-        /// Where to write the project, for example my-site.json.cms.
+        /// Where to write the project, for example my-site.tables.
         path: PathBuf,
         /// The site name; the file name is used when left out.
         #[arg(long)]
@@ -62,11 +62,12 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Rewrite a project file from an earlier version in the current format.
+    /// Gather a project from an earlier version (a .json.cms file with its
+    /// uploads folder) into one .tables file. The earlier files are kept.
     Migrate {
         /// The project file to read.
         path: PathBuf,
-        /// Where to write the result; the file is rewritten in place when left out.
+        /// Where to write the result; the same name ending in .tables when left out.
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -194,12 +195,27 @@ fn build(path: &Path, out: &Path, preview: bool) -> anyhow::Result<ExitCode> {
     site.write_to(out)
         .with_context(|| format!("cannot write the site to {}", out.display()))?;
 
-    // Uploaded files live beside the project file and are served from /uploads/.
-    let uploads = path.parent().unwrap_or(Path::new(".")).join("uploads");
+    // Uploaded files are served from /uploads/. A .tables file carries
+    // them; an earlier project keeps them in a folder beside it.
     let mut copied = 0;
-    if uploads.is_dir() {
-        copied = copy_dir(&uploads, &out.join("uploads"))
-            .with_context(|| format!("cannot copy {}", uploads.display()))?;
+    if tables_core::package::is_package(path) {
+        for name in tables_core::package::names(path)? {
+            if !name.starts_with(tables_core::package::UPLOADS) {
+                continue;
+            }
+            if let Some(content) = tables_core::package::read(path, &name)? {
+                std::fs::create_dir_all(out.join("uploads"))?;
+                std::fs::write(out.join(&name), content)
+                    .with_context(|| format!("cannot write {name}"))?;
+                copied += 1;
+            }
+        }
+    } else {
+        let uploads = path.parent().unwrap_or(Path::new(".")).join("uploads");
+        if uploads.is_dir() {
+            copied = copy_dir(&uploads, &out.join("uploads"))
+                .with_context(|| format!("cannot copy {}", uploads.display()))?;
+        }
     }
     println!(
         "Wrote {} files and {copied} uploads to {}",
@@ -258,11 +274,26 @@ fn check(path: &Path, strict: bool) -> anyhow::Result<ExitCode> {
 }
 
 fn migrate(path: &Path, output: Option<&Path>) -> anyhow::Result<ExitCode> {
-    let mut file = ProjectFile::load(path)?;
-    let target = output.unwrap_or(path);
-    file.save(target)
+    if tables_core::package::is_package(path) {
+        // A package is brought up to date in place, or copied and updated.
+        let target = output.unwrap_or(path);
+        if target != path {
+            std::fs::copy(path, target)
+                .with_context(|| format!("while copying {}", path.display()))?;
+        }
+        let mut file = ProjectFile::load(target)?;
+        file.save(target)
+            .with_context(|| format!("while migrating {}", path.display()))?;
+        println!("Wrote {} in format {}", target.display(), file.version);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let target = tables_server::convert(path, output)
         .with_context(|| format!("while migrating {}", path.display()))?;
-    println!("Wrote {} in format {}", target.display(), file.version);
+    println!(
+        "Wrote {} with the project, its uploads and its history. {} is left as it is.",
+        target.display(),
+        path.display()
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -295,12 +326,35 @@ mod tests {
                 "data":{"pages":[{"id":1,"name":"Home","slug":"home","rows":[]}]}}"#,
         )
         .unwrap();
-        let new = dir.path().join("new.json.cms");
-        assert_eq!(migrate(&old, Some(&new)).unwrap(), ExitCode::SUCCESS);
-        let text = std::fs::read_to_string(&new).unwrap();
+        std::fs::create_dir_all(dir.path().join("uploads")).unwrap();
+        std::fs::write(dir.path().join("uploads/a.txt"), "a").unwrap();
+        assert_eq!(migrate(&old, None).unwrap(), ExitCode::SUCCESS);
+        let new = dir.path().join("old.tables");
+        let bytes = tables_core::package::read(&new, "project.json").unwrap();
+        let text = String::from_utf8(bytes.unwrap()).unwrap();
+        let upload = tables_core::package::read(&new, "uploads/a.txt").unwrap();
+        assert_eq!(upload.unwrap(), b"a");
+        assert!(old.is_file());
         assert!(text.contains("\"title\": \"Home\""));
         assert!(text.contains("\"version\": \"2.0.0\""));
         assert!(!text.contains("\"rows\""));
+    }
+
+    #[test]
+    fn build_writes_the_site_and_the_uploads_of_a_tables_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.tables");
+        assert_eq!(new_project(&path, Some("Demo")).unwrap(), ExitCode::SUCCESS);
+        let mut workspace = tables_server::Workspace::open(&path, None).unwrap();
+        workspace.add_upload("a.txt", b"a").unwrap();
+        drop(workspace);
+        let out = dir.path().join("dist");
+        assert_eq!(build(&path, &out, false).unwrap(), ExitCode::SUCCESS);
+        assert!(out.join("index.html").is_file());
+        assert_eq!(
+            std::fs::read_to_string(out.join("uploads/a.txt")).unwrap(),
+            "a"
+        );
     }
 
     #[test]

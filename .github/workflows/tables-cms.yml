@@ -66,8 +66,8 @@ jobs:
           cargo build --locked -p tables-cli
           site="$RUNNER_TEMP/site"
           mkdir -p "$site"
-          target/debug/tables new "$site/demo.json.cms" --name "CI demo"
-          target/debug/tables preview "$site/demo.json.cms" --port 4700 &
+          target/debug/tables new "$site/demo.tables" --name "CI demo"
+          target/debug/tables preview "$site/demo.tables" --port 4700 &
           for attempt in $(seq 1 30); do
             curl -fs http://127.0.0.1:4700/ > /dev/null && break
             sleep 1
@@ -84,11 +84,11 @@ jobs:
           cargo build --locked -p tables-app
           site="$RUNNER_TEMP/editor"
           mkdir -p "$site" target/shots
-          target/debug/tables new "$site/demo.json.cms" --name "CI demo"
+          target/debug/tables new "$site/demo.tables" --name "CI demo"
           shot() {
             name="$1"; shift
             env "$@" TABLES_SCREENSHOT="target/shots/$name.png" \
-              timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" target/debug/tables-cms "$site/demo.json.cms"
+              timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" target/debug/tables-cms "$site/demo.tables"
             test -s "target/shots/$name.png"
           }
           shot page
@@ -150,8 +150,8 @@ jobs:
         run: |
           bin="target/${{ matrix.target }}/release/tables${{ matrix.exe }}"
           "$bin" --version
-          "$bin" new "$RUNNER_TEMP/smoke.json.cms" --name "Smoke test"
-          "$bin" info "$RUNNER_TEMP/smoke.json.cms"
+          "$bin" new "$RUNNER_TEMP/smoke.tables" --name "Smoke test"
+          "$bin" info "$RUNNER_TEMP/smoke.tables"
       - name: Collect the binary
         run: |
           mkdir -p dist

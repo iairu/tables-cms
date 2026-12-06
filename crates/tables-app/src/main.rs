@@ -1,6 +1,6 @@
 //! TABLES CMS: the editor, a native window.
 //!
-//! `tables-cms [project.json.cms]` opens a project, or the welcome screen
+//! `tables-cms [project.tables]` opens a project, or the welcome screen
 //! when none is named.
 //!
 //! For checks and documentation, the window can take a picture of itself
@@ -19,6 +19,7 @@
 
 mod app;
 mod assist;
+mod associate;
 mod canvas;
 mod editor;
 mod inspector;
@@ -76,6 +77,11 @@ fn options() -> Options {
 
 fn main() -> eframe::Result {
     let options = options();
+    // A release copy makes sure .tables files open with it. Taking a
+    // picture for the documentation changes nothing on the machine.
+    if !cfg!(debug_assertions) && options.screenshot.is_none() {
+        associate::register();
+    }
     // The header of the editor is the title bar: it moves the window and
     // holds the minimise, maximise and close buttons.
     let mut viewport = egui::ViewportBuilder::default()

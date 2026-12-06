@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-pub use workspace::{Changes, PublishReport, Workspace, WorkspaceError};
+pub use workspace::{convert, Changes, PublishReport, Workspace, WorkspaceError};
 
 /// A workspace shared between the editor and the preview server.
 #[derive(Clone)]
@@ -38,8 +38,26 @@ pub struct Shared {
 impl Shared {
     pub fn new(workspace: Workspace) -> Self {
         let (revision, _) = watch::channel(workspace.revision());
+        let packed = workspace.is_packed();
+        let workspace = Arc::new(Mutex::new(workspace));
+        if packed {
+            // Brings the project file up to date once the edits pause. The
+            // thread ends when the workspace is closed.
+            let open = Arc::downgrade(&workspace);
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let Some(workspace) = open.upgrade() else {
+                    break;
+                };
+                let mut workspace = workspace
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                // A failed write is tried again on the next round.
+                let _ = workspace.flush_if_idle();
+            });
+        }
         Shared {
-            workspace: Arc::new(Mutex::new(workspace)),
+            workspace,
             revision,
         }
     }

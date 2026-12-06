@@ -12,6 +12,7 @@ pub mod legacy;
 pub mod mime;
 pub mod model;
 pub mod ops;
+pub mod package;
 pub mod project_file;
 pub mod slug;
 
@@ -22,5 +23,5 @@ pub use model::{
     Project, Section, Seo, Settings, Theme, Upload,
 };
 pub use ops::{apply, Applied, Op, TargetKind};
-pub use project_file::{ProjectFile, PROJECT_EXTENSION};
+pub use project_file::{is_legacy_name, ProjectFile, LEGACY_EXTENSION, PROJECT_EXTENSION};
 pub use slug::slugify;

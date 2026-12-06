@@ -272,6 +272,14 @@ pub struct Editor {
     preview_url: Option<String>,
 }
 
+impl Drop for Editor {
+    /// Closing a project brings its file up to date at once, whatever else
+    /// still holds the workspace.
+    fn drop(&mut self) {
+        let _ = self.shared.lock().flush();
+    }
+}
+
 impl Editor {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let workspace = Workspace::open(path, None)?;
@@ -679,7 +687,7 @@ pub(crate) mod tests {
     /// A project with one section of every kind, in a folder of its own.
     pub fn demo() -> (tempfile::TempDir, Editor) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("demo.json.cms");
+        let path = dir.path().join("demo.tables");
         let mut project = Project::starter("Demo");
         project.pages.push(Page::new("About us", "about"));
         for schema in tables_site::schema::schemas() {

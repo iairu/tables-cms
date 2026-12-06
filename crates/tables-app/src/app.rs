@@ -9,7 +9,7 @@ use eframe::egui::{
     self, vec2, Align, Color32, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
     Sense, Stroke, Ui,
 };
-use tables_core::{Op, Project, ProjectFile, PROJECT_EXTENSION};
+use tables_core::{Op, Project, ProjectFile, LEGACY_EXTENSION, PROJECT_EXTENSION};
 use tables_site::schema;
 
 use crate::assist::{self, Chat};
@@ -218,9 +218,45 @@ impl App {
         self.prefs.mode()
     }
 
+    /// Opens a project. One of the earlier form (`.json.cms`, with its
+    /// uploads in a folder beside it) is first gathered into a `.tables`
+    /// file of the same name, and that file is opened; the earlier files are
+    /// left as they are.
     pub fn open(&mut self, path: &Path) {
+        let mut converted = false;
+        let mut path = path.to_path_buf();
+        if tables_core::is_legacy_name(&path)
+            && path.is_file()
+            && !tables_core::package::is_package(&path)
+        {
+            let stem = tables_core::project_file::name_from_path(&path);
+            let target = path.with_file_name(format!("{stem}{PROJECT_EXTENSION}"));
+            if !target.exists() {
+                if let Err(error) = tables_server::convert(&path, Some(&target)) {
+                    self.problem = Some(format!("{}: {error}", path.display()));
+                    return;
+                }
+                converted = true;
+                // What was remembered for the site follows it to the new file.
+                let remembered = self.prefs.site(&path);
+                if !remembered.is_empty() {
+                    self.prefs.set_site(&target, remembered);
+                    if self.remember {
+                        self.prefs.save();
+                    }
+                }
+            }
+            path = target;
+        }
+        let path = path.as_path();
         match Editor::open(path) {
-            Ok(editor) => {
+            Ok(mut editor) => {
+                if converted {
+                    editor.notify(format!(
+                        "Gathered into one file, {}. The earlier files are untouched.",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                }
                 if self.remember {
                     let full = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
                     self.recent.remember(&full);
@@ -237,24 +273,8 @@ impl App {
 
     fn create(&mut self, name: &str, path: &Path) {
         let mut path = path.to_path_buf();
-        let named = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(PROJECT_EXTENSION) || n.ends_with(".json"));
-        if !named {
-            let stem = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("site")
-                .to_string();
-            path.set_file_name(format!("{stem}{PROJECT_EXTENSION}"));
-        }
-        let stem = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("site")
-            .trim_end_matches(PROJECT_EXTENSION)
-            .to_string();
+        let stem = tables_core::project_file::name_from_path(&path);
+        path.set_file_name(format!("{stem}{PROJECT_EXTENSION}"));
         let mut file = ProjectFile::new(&stem, Project::starter(name));
         match file.save(&path) {
             Ok(()) => self.open(&path),
@@ -543,7 +563,7 @@ impl App {
         if chrome.open_file {
             let picked = rfd::FileDialog::new()
                 .set_title("Open a TABLES CMS project")
-                .add_filter("TABLES CMS project", &["cms", "json"])
+                .add_filter("TABLES CMS project", &["tables", "cms", "json"])
                 .pick_file();
             if let Some(path) = picked {
                 self.open(&path);
@@ -607,7 +627,7 @@ impl App {
                         if ui.button("Open a project file").clicked() {
                             open = rfd::FileDialog::new()
                                 .set_title("Open a TABLES CMS project")
-                                .add_filter("TABLES CMS project", &["cms", "json"])
+                                .add_filter("TABLES CMS project", &["tables", "cms", "json"])
                                 .pick_file();
                         }
                         for path in &self.recent.paths {
@@ -1698,6 +1718,19 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
 
+        // A project file dropped on the window is opened.
+        let dropped = ui.ctx().input(|input| {
+            input.raw.dropped_files.iter().find_map(|file| {
+                let path = file.path().to_path_buf();
+                let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+                (name.ends_with(PROJECT_EXTENSION) || name.ends_with(LEGACY_EXTENSION))
+                    .then_some(path)
+            })
+        });
+        if let Some(path) = dropped {
+            self.open(&path);
+        }
+
         if let Some(shot) = &mut self.shot {
             shot.frames += 1;
             if shot.done.load(Ordering::Relaxed) {
@@ -2115,7 +2148,36 @@ mod tests {
         let editor = app.editor().expect("opened");
         assert!(editor.path.ends_with(format!("luba{PROJECT_EXTENSION}")));
         assert_eq!(editor.snap.project.settings.site_name, "Ľuba Struková");
-        app.open(&dir.path().join("missing.json.cms"));
+        assert!(tables_core::package::is_package(&editor.path));
+        app.open(&dir.path().join("missing.tables"));
         assert!(app.problem.is_some());
+    }
+
+    #[test]
+    fn an_earlier_project_is_gathered_into_one_file_when_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.json.cms");
+        ProjectFile::new("old", Project::starter("Old site"))
+            .save(&old)
+            .unwrap();
+        std::fs::create_dir_all(dir.path().join("uploads")).unwrap();
+        std::fs::write(dir.path().join("uploads/logo.svg"), "<svg/>").unwrap();
+
+        let mut app = App::new(Options {
+            no_recent: true,
+            ..Options::default()
+        });
+        app.open(&old);
+        let editor = app.editor().expect("opened");
+        assert!(editor.path.ends_with("old.tables"));
+        assert!(editor.uploads_dir.join("logo.svg").is_file());
+        assert!(editor.current_status().is_some());
+        assert!(old.is_file());
+
+        // The second time the file made the first time is opened.
+        app.open(&old);
+        let editor = app.editor().expect("opened");
+        assert!(editor.path.ends_with("old.tables"));
+        assert!(editor.current_status().is_none());
     }
 }

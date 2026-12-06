@@ -23,7 +23,7 @@ egui_extras = { version = "0.38", default-features = false, features = ["image",
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"
-dirs = "6"
+dirs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -53,4 +53,7 @@ out-dir = "../../target/installers"
 icons = ["packaging/icons/32x32.png", "packaging/icons/128x128.png", "packaging/icons/256x256.png", "assets/tables-cms.ico", "packaging/icons/icon.icns"]
 license-file = "../../LICENSE"
 # Double-clicking a project file opens it in the editor.
-file-associations = [{ extensions = ["cms"], description = "TABLES CMS project", mime-type = "application/x-tables-cms" }]
+file-associations = [
+  { extensions = ["tables"], description = "TABLES CMS project", mime-type = "application/vnd.tables-cms.project+zip" },
+  { extensions = ["cms"], description = "TABLES CMS project (earlier form)", mime-type = "application/x-tables-cms" },
+]
