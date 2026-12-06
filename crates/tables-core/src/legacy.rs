@@ -65,8 +65,56 @@ fn migrate_page_content(page: &mut Map<String, Value>) {
             if !has_id {
                 section.insert("id".into(), Value::String(new_id()));
             }
+            if let Some(fields) = section.get_mut("fields").and_then(Value::as_object_mut) {
+                for value in fields.values_mut() {
+                    unwrap_text(value);
+                }
+            }
         }
     }
+}
+
+/// The names a wrapped text goes under.
+const TEXT_KEYS: [&str; 4] = ["text", "value", "content", "html"];
+
+/// Text saved as an object such as `{"text": "Hello", "type": "richtext"}`
+/// becomes the plain text it stands for. Assistants write text this way, and
+/// a field that holds an object shows nothing on the page. Only an object
+/// that is nothing but one text and an optional `type` is taken for a wrapped
+/// text; a button with a text and a link is left alone. Items of a list are
+/// looked through as well.
+fn unwrap_text(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(text) = wrapped_text(map) {
+                *value = Value::String(text);
+            } else {
+                for member in map.values_mut() {
+                    unwrap_text(member);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                unwrap_text(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn wrapped_text(map: &Map<String, Value>) -> Option<String> {
+    let mut text = None;
+    for (key, member) in map {
+        match (key.as_str(), member) {
+            ("type", Value::String(_)) => {}
+            (key, Value::String(found)) if TEXT_KEYS.contains(&key) && text.is_none() => {
+                text = Some(found.clone());
+            }
+            _ => return None,
+        }
+    }
+    text
 }
 
 /// Keeps `key` when it holds something, otherwise fills it from the first of
@@ -148,6 +196,43 @@ mod tests {
         assert_eq!(page.sections.len(), 1);
         assert_eq!(page.translations["sk"].title.as_deref(), Some("Strana"));
         assert!(page.extra.is_empty());
+    }
+
+    #[test]
+    fn text_an_assistant_wrapped_in_an_object_is_shown() {
+        let mut data = json!({
+            "pages": [{
+                "id": "a", "title": "Home", "slug": "home",
+                "sections": [{"id": "s1", "kind": "Split", "fields": {
+                    "eyebrow": "Welcome",
+                    "heading": {"text": "Fresh bread", "type": "richtext"},
+                    "text": {"type": "richtext", "text": "Baked daily."},
+                    "button": {"text": "Order", "url": "/order"},
+                    "cards": [{"title": {"value": "Rye"}, "icon": {"type": "star"}}]
+                }}],
+                "translations": {"sk": {"sections": [{"id": "s1", "kind": "Split",
+                    "fields": {"heading": {"text": "Chlieb", "type": "richtext"}}}]}}
+            }]
+        });
+        migrate(&mut data);
+        let project: Project = serde_json::from_value(data).unwrap();
+        let section = &project.pages[0].sections[0];
+        assert_eq!(section.text("eyebrow"), "Welcome");
+        assert_eq!(section.text("heading"), "Fresh bread");
+        assert_eq!(section.text("text"), "Baked daily.");
+        assert_eq!(
+            section.fields["button"],
+            json!({"text": "Order", "url": "/order"})
+        );
+        assert_eq!(
+            section.fields["cards"],
+            json!([{"title": "Rye", "icon": {"type": "star"}}])
+        );
+        let slovak = project.pages[0].translations["sk"]
+            .sections
+            .as_ref()
+            .unwrap();
+        assert_eq!(slovak[0].text("heading"), "Chlieb");
     }
 
     #[test]
