@@ -6,11 +6,29 @@ with SSG (Static Site Generator) deployment to Vercel.
 [![Security](https://img.shields.io/badge/security-verified-blue)](https://github.com/iairu/tables-cms-ssg/security/policy)
 [![License](https://img.shields.io/badge/license-GNUAGPLv3-blue)](https://github.com/iairu/tables-cms-ssg/blob/master/LICENSE)
 
-<img src="docs/tables-banner.png" alt="Tables CMS Feature Highlight and Logo" />
+<img src="docs/tables-banner.png" alt="TABLES CMS: a visual editor for static websites, shown in its dark and light looks" />
 
 TABLES CMS is a fast offline-first Content Management System written in Rust, with a native editor window. It is designed to bridge the gap between desktop-based content editing and modern static site generation.
 
 The application is a local environment for building pages from sections, writing a blog and managing structured data, with publishing to Vercel.
+
+## Screenshots
+
+The page is edited in place: pages and section kinds on the left, the page in the middle, the selected section's fields on the right.
+
+![The editor with a portfolio site open: a projects page with a gallery filtered by tag](docs/screenshots/filtered-gallery.png)
+
+The light look, with a Markdown documentation page and its table of contents:
+
+![The editor in its light look, editing a documentation section](docs/screenshots/editor-light.png)
+
+Publishing to Vercel reports its progress in a bar under the menu:
+
+![The publishing bar under the menu: files and megabytes uploaded so far](docs/screenshots/publishing.png)
+
+| Project settings | Software settings | Phone view |
+| --- | --- | --- |
+| ![Project settings: the Vercel project and an optional token for this site](docs/screenshots/project-settings.png) | ![Software settings: the look and the Vercel API token](docs/screenshots/software-settings.png) | ![The same page as it looks on a phone](docs/screenshots/phone.png) |
 
 ## The workspace
 
@@ -36,7 +54,7 @@ The editor window draws its own title bar: the header moves the window and holds
 
 Under the header is a menu: File, Edit, View, Site, Settings and Help. Settings holds two boxes. Software settings are for every site on the computer: the look and a Vercel API token (with an optional team). Project settings are for the open site: the name of its Vercel project and, optionally, a token of its own. The site's token wins; without one the software's token is used; with neither, Publish is greyed out. Tokens are kept in the user's `settings.json` (readable by that user only), never in a project file.
 
-Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar above the header shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
+Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar under the menu shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
 
 ## Installing
 

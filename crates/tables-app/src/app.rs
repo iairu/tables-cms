@@ -263,16 +263,18 @@ impl App {
             editor.can_deploy = self.prefs.credentials(&editor.path).is_some();
             editor.deploying = deploying;
         }
-        if let Some(job) = &self.job {
-            if publish::bar(ui, job).dismiss {
-                self.job = None;
-            }
-        }
         let Some(editor) = &self.editor else {
             let mut chrome = Chrome::default();
             let mut none = Vec::new();
             bare_title_bar(ui, &mut chrome);
             menu_bar(ui, None, &mut none, &mut chrome);
+            if self
+                .job
+                .as_ref()
+                .is_some_and(|job| publish::bar(ui, job).dismiss)
+            {
+                self.job = None;
+            }
             self.dialogs(ui, &mut none, &mut chrome);
             self.chrome(ui, chrome);
             self.welcome(ui);
@@ -287,6 +289,13 @@ impl App {
         shortcuts(ui, editor, &mut actions);
         top_bar(ui, editor, &mut actions, &mut close, &mut chrome);
         menu_bar(ui, Some(editor), &mut actions, &mut chrome);
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| publish::bar(ui, job).dismiss)
+        {
+            self.job = None;
+        }
         status_bar(ui, editor);
         self.dialogs(ui, &mut actions, &mut chrome);
         self.left_panel(ui, &mut actions);
