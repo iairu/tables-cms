@@ -41,6 +41,7 @@ at the repository root:
 | `crates/tables-site` | The static site generator: a project in, HTML out. SEO is always built in (title, description, canonical address, Open Graph, structured data, language alternates, sitemap, robots), and `audit` reports what an author still has to write. |
 | `crates/tables-server` | A project open for editing (history, undo, uploads, publishing to a folder) and a read-only local web server that shows the draft as the real site. |
 | `crates/tables-deploy` | Sending a finished site to Vercel through its REST API: files named by SHA-1, only the missing ones uploaded, then waiting while Vercel processes the deployment. Each step is reported, and the network sits behind a trait so the tests use a stand-in. |
+| `crates/tables-assist` | The assistant: a model run by Ollama on the author's computer is given the editor's operations as tools and builds or changes a site in turns. Finds Ollama whether it is installed for Windows or inside WSL. The model sits behind a trait so the tests use a scripted one. |
 | `crates/tables-cli` | The `tables` command. |
 | `crates/tables-app` | The editor, `tables-cms`: a native window (egui) that draws the page with its sections and lets you change them in place. |
 
@@ -55,6 +56,22 @@ The editor window draws its own title bar: the header moves the window and holds
 Under the header is a menu: File, Edit, View, Site, Settings and Help. Settings holds two boxes. Software settings are for every site on the computer: the look and a Vercel API token (with an optional team). Project settings are for the open site: the name of its Vercel project and, optionally, a token of its own. The site's token wins; without one the software's token is used; with neither, Publish is greyed out. Tokens are kept in the user's `settings.json` (readable by that user only), never in a project file.
 
 Publish builds the site and sends it to Vercel as a production deployment. While it runs, a bar under the menu shows the upload (files and megabytes) and then what Vercel is doing with the deployment, and ends with the address of the site or the reason it failed. File > Export the site to a folder writes the same site to disk and sends nothing.
+
+## The assistant
+
+On the right edge of the window is a chat with an assistant that can build the site for you. It shows by default; Hide in the pane, Assistant in the header or the View menu put it away and bring it back.
+
+![The assistant pane: a request, the steps it took on the site, and its answer](docs/screenshots/assistant.png)
+
+The assistant is a model run by [Ollama](https://ollama.com) on your own computer, so nothing you write leaves it. It works through the same operations as the editor: it can read the site, add, change, move and delete pages and sections of every kind, set the site's name, domain, languages, branding, search and footer, write the SEO title and description of each page, write blog articles, fill data tables, open the preview and export the site. Each step it takes is listed in the chat and is one step of Undo. It cannot publish by itself: it asks, and you press Publish.
+
+Setting it up:
+
+1. Install Ollama, either for Windows or inside WSL, and get a model that can call tools, for example `ollama pull qwen3`.
+2. Open TABLES CMS. It looks for Ollama on this computer (which also reaches Ollama inside WSL through WSL's localhost forwarding), then at the address of the WSL machine, and, when the editor itself runs inside WSL, at the Windows side. `OLLAMA_HOST` is honoured.
+3. If it is not found, write the address under Settings > Software settings. Ollama inside WSL is reachable by address only when it listens on every interface: start it with `OLLAMA_HOST=0.0.0.0 ollama serve`.
+
+The model is chosen in the pane when Ollama has several.
 
 ## Installing
 

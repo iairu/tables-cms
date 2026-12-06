@@ -10,12 +10,15 @@
 //! (`desktop`, `tablet`, `phone`) and `TABLES_VIEW` (`blog`, `files`,
 //! `tables`, `settings`, `history`, `review`), `TABLES_DIALOG` (`software`,
 //! `project`, `about`) and `TABLES_PUBLISHING` (a share from 0 to 100: the
-//! publishing bar standing still there; nothing is sent anywhere).
+//! publishing bar standing still there; nothing is sent anywhere) and
+//! `TABLES_ASSISTANT` (`sample` for a sample conversation in the assistant
+//! pane, `hidden` to put the pane away).
 
 // No console window behind the editor on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod assist;
 mod canvas;
 mod editor;
 mod inspector;
@@ -65,6 +68,7 @@ fn options() -> Options {
             .ok()
             .and_then(|share| share.parse().ok()),
         dialog: std::env::var("TABLES_DIALOG").ok(),
+        assistant: std::env::var("TABLES_ASSISTANT").ok(),
         no_recent: screenshot.is_some(),
         screenshot,
     }

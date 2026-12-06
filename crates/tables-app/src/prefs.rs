@@ -21,6 +21,16 @@ pub struct Prefs {
     /// The Vercel team the token publishes to; empty for a personal account.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub vercel_team: String,
+    /// Where Ollama listens, for the assistant; empty to look for it on
+    /// this computer and in WSL.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ollama_address: String,
+    /// The model the assistant uses; empty to pick one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ollama_model: String,
+    /// Whether the assistant pane is put away. It shows unless hidden.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub assistant_hidden: bool,
     /// What is remembered for single sites, by the path of the project file.
     /// A token is a secret: it stays here and never goes into a project file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
